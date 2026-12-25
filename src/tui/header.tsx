@@ -4,14 +4,16 @@ import type { Profile } from "../db.ts";
 import { useTheme } from "./theme.tsx";
 
 // One letter is one pixel, colored by the header; a dot is empty and shows the terminal's background.
-// The Fes logo: a light crown, a wall that brightens to the right, and a black tassel hanging over its front.
+// The Fes logo: tilted, with a light crown and the tassel cut out of it.
 const FEZ = [
-  "...LLLLL...",
-  "..LLLTTTL..",
-  "..SMMRRTR..",
-  ".SSMMRRTRR.",
-  ".SSMMRTTTR.",
-  ".SSMMRTTTR.",
+  "....LLLLL..",
+  "..LLLLLLLL.",
+  ".LLLL..LLR.",
+  ".RLLLLL.RR.",
+  ".RRRRRR.RR.",
+  ".RRRRR...RR",
+  ".RRRRR...RR",
+  "..RRRRRRRR.",
 ];
 
 const AGENT_ART: Record<Profile["agent"], string[]> = {
@@ -43,11 +45,8 @@ const AGENT_ART: Record<Profile["agent"], string[]> = {
 };
 
 const PIXELS: Record<string, string> = {
-  L: "#f2624e",
-  S: "#941521",
-  M: "#b52427",
-  R: "#d6322d",
-  T: "#1d0b0f",
+  L: "#ff6a5c",
+  R: "#e12d30",
   C: "#d97757",
   K: "#000000",
   B: "#6f7bf7",

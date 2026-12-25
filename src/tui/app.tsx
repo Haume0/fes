@@ -152,7 +152,7 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
       {isReviewing && <Review cwd={cwd} parts={state.parts} waiting={request && state.opened.name} onClose={() => setIsReviewing(false)} />}
       <scrollbox ref={transcript} visible={!isReviewing} flexGrow={1} stickyScroll stickyStart="bottom" scrollbarOptions={{ visible: false }} contentOptions={{ flexDirection: "column" }}>
         <Header profile={state.profile} session={session} cwd={cwd} />
-        {state.parts.length === 0 && <Home cwd={cwd} rows={Math.min(8, height - 20)} />}
+        {state.parts.length === 0 && <Home cwd={cwd} rows={Math.min(8, height - 21)} />}
         {state.parts.map((part, index) => (
           <TranscriptPart
             key={index}
