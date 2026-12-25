@@ -47,10 +47,27 @@ db.run(`CREATE TABLE IF NOT EXISTS agent_sessions (
   PRIMARY KEY (conversation_id, agent)
 )`);
 
+// What the agent of a profile last said about its limits. Only a running agent can be asked, so for the
+// others this is all there is to show.
+db.run(`CREATE TABLE IF NOT EXISTS limits (
+  profile TEXT PRIMARY KEY REFERENCES profiles(name),
+  windows TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+)`);
+
+db.run(`CREATE TABLE IF NOT EXISTS images (
+  id INTEGER PRIMARY KEY,
+  mime_type TEXT NOT NULL,
+  data BLOB NOT NULL
+)`);
+
 export type Profile = { name: string; agent: "claude" | "codex" | "opencode" };
 export type Conversation = { id: number; cwd: string; profile: string };
-export type Message = { id: number; author: string; kind: "text" | "tool"; text: string };
+export type Message = { id: number; author: string; kind: "text" | "tool" | "shell"; text: string };
 export type AgentSession = { session_id: string; seen_message_id: number };
+// isPlan is false for a limit on one model or on extra usage, which only matters once it runs out.
+export type LimitWindow = { name: string; isPlan: boolean; usedPercent: number; resetsAt?: string };
+export type Limits = { windows: LimitWindow[]; updatedAt: number };
 export type RecentConversation = Conversation & { title: string; updated_at: number };
 
 // Opening Fes and leaving without a message also creates a conversation; those have no title and drop out.
@@ -65,11 +82,13 @@ export const listRecentConversations = (cwd: string) =>
     )
     .all(cwd);
 
+// A shell message is the command and its output; only the command can be run again.
 export const listPrompts = (cwd: string) =>
   db
     .query<{ text: string }, [string]>(
-      `SELECT m.text FROM messages m JOIN conversations c ON c.id = m.conversation_id
-       WHERE c.cwd = ? AND m.author = 'user' GROUP BY m.text ORDER BY MAX(m.id) DESC LIMIT 200`,
+      `SELECT CASE m.kind WHEN 'shell' THEN '!' || substr(m.text, 1, instr(m.text || char(10), char(10)) - 1) ELSE m.text END AS text
+       FROM messages m JOIN conversations c ON c.id = m.conversation_id
+       WHERE c.cwd = ? AND m.author = 'user' GROUP BY 1 ORDER BY MAX(m.id) DESC LIMIT 200`,
     )
     .all(cwd)
     .map(({ text }) => text);
@@ -83,3 +102,17 @@ export const listProfiles = () =>
     .query<Profile, []>("SELECT * FROM profiles ORDER BY name")
     .all()
     .filter(({ name, agent }) => name !== agent || Bun.which(agent));
+
+// Adding a profile that exists is how an account logs in again, so a duplicate is not an error.
+export const addProfile = ({ name, agent }: Profile) => db.query("INSERT OR IGNORE INTO profiles (name, agent) VALUES (?, ?)").run(name, agent);
+
+export const listLimits = (): Record<string, Limits> =>
+  Object.fromEntries(
+    db
+      .query<{ profile: string; windows: string; updated_at: number }, []>("SELECT * FROM limits")
+      .all()
+      .map(({ profile, windows, updated_at }) => [profile, { windows: JSON.parse(windows), updatedAt: updated_at }]),
+  );
+
+export const saveLimits = (profile: string, { windows, updatedAt }: Limits) =>
+  db.query("INSERT OR REPLACE INTO limits VALUES (?, ?, ?)").run(profile, JSON.stringify(windows), updatedAt);

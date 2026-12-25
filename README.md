@@ -20,7 +20,9 @@ Fes uses the installed agents with their own login and settings. `fes --continue
 |---|---|
 | `/` | commands, both those of Fes and the agent's own |
 | `@` | file paths |
-| `↑` | earlier messages in this folder, or the queued one to edit it |
+| `!git status` | run a shell command; the agent sees the output with your next message |
+| `ctrl+v` | paste an image; dragging an image file into the terminal works too |
+| `↑` | earlier messages in this folder, or the last queued one to edit it |
 | `tab` | choose the next agent or account; it opens when you start typing |
 | `/use codex` | go straight to one, or click its name |
 | `/model`, `/effort`, `/permissions` | the agent's own settings; `/model fable` picks directly |
@@ -32,19 +34,19 @@ Fes uses the installed agents with their own login and settings. `fes --continue
 | `ctrl+c` | stop or clear the input; twice to leave |
 | `?` | show the shortcuts |
 
-A message sent while the agent works is delivered when it finishes.
+A message or `!` command sent while the agent works waits until it finishes.
+
+Next to each agent is how much of its limit is used, such as `5h 71% · 7d 9%`. `/use` also shows when a limit resets. Only a running agent reports this, so for the others Fes shows the last known state. When a limit is reached, Fes asks whether to continue with another agent or account; it never switches on its own.
 
 An agent that joins later gets the messages it has not seen as text. That includes which tools ran, but not their full output. A command sent right after a switch goes without them; they follow with the next message.
 
 ## More accounts
 
-```bash
-fes profile add claude-2    # opens Claude Code's own login
-```
+`/account` logs in to another Claude Code or Codex account and continues the conversation there. Outside the chat, `fes profile add claude-work` does the same with a name of your choice, and adding an existing one logs in again.
 
-Then `/use claude-2` continues the same session on that account. An extra account shares the session files of the installed agent, but not its settings, skills and MCP servers. This works for Claude Code and Codex.
+An extra account has its own login and shares everything else with the installed agent: sessions, instructions, settings, skills, plugins and MCP servers. Two exceptions: MCP servers that need a login ask for it once per account, and a Claude Code `settings.json` that contains an API key is not shared, because the key would win over the account's login.
 
-Conversations and extra accounts are stored in `~/.fes`.
+Conversations, pasted images and extra accounts are stored in `~/.fes`.
 
 ## Development
 

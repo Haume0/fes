@@ -92,6 +92,27 @@ export const TranscriptPart = memo(function TranscriptPart({
       </text>
     );
   }
+  if (part.kind === "shell") {
+    const [command, ...output] = part.text.split("\n");
+    // The end of the output has the result and the exit code, so the start is what is left out.
+    const hidden = showDetails ? 0 : Math.max(0, output.length - DETAIL_LINES);
+    return (
+      <box flexDirection="column" marginTop={previous ? 2 : 0} flexShrink={0}>
+        <text fg={color.text}>
+          <span fg={color.accent}>! </span>
+          <strong>{command}</strong>
+        </text>
+        {output.length > 0 && (
+          <box border={["left"]} borderColor={color.border} paddingLeft={1} flexShrink={0}>
+            <text fg={color.muted}>
+              {hidden > 0 && <span fg={color.faint}>{`${hidden} earlier lines (ctrl+o)\n`}</span>}
+              {output.slice(hidden).join("\n")}
+            </text>
+          </box>
+        )}
+      </box>
+    );
+  }
   if (part.author === "user") {
     return (
       <box flexDirection="row" marginTop={previous ? 2 : 0} flexShrink={0}>

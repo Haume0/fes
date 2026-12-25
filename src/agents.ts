@@ -1,12 +1,15 @@
-import { client, methods, ndJsonStream, PROTOCOL_VERSION } from "@agentclientprotocol/sdk";
+// The limits of an account are in the unstable part of the protocol; both adapters are pinned with it.
+import { client, methods, ndJsonStream, PROTOCOL_VERSION } from "@agentclientprotocol/sdk/unstable";
 import type {
   CreateElicitationRequest,
   CreateElicitationResponse,
+  McpServer,
+  QuotaPool,
   RequestPermissionRequest,
   RequestPermissionResponse,
   SessionUpdate,
-} from "@agentclientprotocol/sdk";
-import { existsSync, mkdirSync, symlinkSync } from "node:fs";
+} from "@agentclientprotocol/sdk/unstable";
+import { existsSync, mkdirSync, readFileSync, statSync, symlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import packageJson from "../package.json";
@@ -32,16 +35,21 @@ const ACCOUNTS = {
     login: ["--cli", "auth", "login"],
     homeVariable: "CLAUDE_CONFIG_DIR",
     installedHome: process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude"),
-    shared: ["projects"],
+    sessions: ["projects"],
+    settings: ["CLAUDE.md", "settings.json", "rules", "skills", "commands", "agents", "agent-memory", "output-styles", "plugins"],
   },
   codex: {
     login: ["cli", "login"],
     homeVariable: "CODEX_HOME",
     installedHome: process.env.CODEX_HOME ?? join(homedir(), ".codex"),
-    shared: ["sessions", "thread-writer-locks"],
+    sessions: ["sessions", "thread-writer-locks"],
+    settings: ["AGENTS.md", "AGENTS.override.md", "config.toml", "hooks.json", "rules", "skills", "prompts", "agents", "plugins"],
   },
 };
 export type ExtraAccount = { name: string; agent: keyof typeof ACCOUNTS };
+
+// A key wins over the account's own login, so an extra account would silently run on (and bill) the first one.
+const KEYS = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "OPENAI_API_KEY", "CODEX_API_KEY"];
 
 const accountHome = (name: string) => join(FES_HOME, "profiles", name);
 
@@ -59,43 +67,68 @@ function profileEnv({ name, agent }: Profile) {
   env[ACCOUNTS[agent].homeVariable] = accountHome(name);
   // Codex keeps its thread index here, so every Codex account has to open the same one.
   env.CODEX_SQLITE_HOME ??= ACCOUNTS.codex.installedHome;
-  // A key exported in the shell wins over the profile's own login, so an extra account
-  // would silently run on (and bill) the first one.
-  for (const key of ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "OPENAI_API_KEY", "CODEX_API_KEY"]) {
-    delete env[key];
-  }
+  for (const key of KEYS) delete env[key];
   return env;
 }
 
-// An extra account has its own login but works on the installed agent's session files.
-// That is what keeps the session when the account changes.
+// An extra account has its own login but works on the installed agent's session files and settings.
+// That keeps the session when the account changes, and the agent behaves the same on both.
 export function createAccountHome({ name, agent }: ExtraAccount) {
+  const { installedHome, sessions, settings } = ACCOUNTS[agent];
+  for (const folder of sessions) mkdirSync(join(installedHome, folder), { recursive: true });
   mkdirSync(accountHome(name), { recursive: true });
-  for (const entry of ACCOUNTS[agent].shared) {
-    const target = join(ACCOUNTS[agent].installedHome, entry);
+
+  for (const entry of [...sessions, ...settings]) {
+    const target = join(installedHome, entry);
     const link = join(accountHome(name), entry);
-    mkdirSync(target, { recursive: true });
-    if (!existsSync(link)) symlinkSync(target, link, "junction");
+    if (!existsSync(target) || existsSync(link)) continue;
+    if (entry === "settings.json" && [...KEYS, "apiKeyHelper"].some((key) => readFileSync(target, "utf8").includes(key))) continue;
+    symlinkSync(target, link, statSync(target).isDirectory() ? "junction" : "file");
   }
+}
+
+// Claude Code keeps the user's MCP servers in the same file as the account, which an extra account cannot
+// share, so it gets them with the session. Codex has them in config.toml, which is linked.
+export async function sharedMcpServers({ name, agent }: Profile, cwd: string): Promise<McpServer[]> {
+  if (agent !== "claude" || name === agent) return [];
+  type Server = { type?: "http" | "sse"; url?: string; headers?: Record<string, string>; command?: string; args?: string[]; env?: Record<string, string> };
+  type Config = { mcpServers?: Record<string, Server>; projects?: Record<string, { mcpServers?: Record<string, Server> }> };
+
+  const file = Bun.file(join(process.env.CLAUDE_CONFIG_DIR ?? homedir(), ".claude.json"));
+  const config: Config = (await file.exists()) ? await file.json() : {};
+  const pairs = (record: Record<string, string> = {}) => Object.entries(record).map(([name, value]) => ({ name, value }));
+  return Object.entries({ ...config.mcpServers, ...config.projects?.[cwd]?.mcpServers }).flatMap(([name, server]): McpServer[] => {
+    if (server.url) return [{ type: server.type ?? "http", name, url: server.url, headers: pairs(server.headers) }];
+    return server.command ? [{ name, command: server.command, args: server.args ?? [], env: pairs(server.env) }] : [];
+  });
 }
 
 // The agent's own CLI does the login; Fes never reads or stores a token.
 export async function login(account: ExtraAccount) {
+  createAccountHome(account);
+  // ctrl+c reaches both programs in the terminal. It has to end the login and not Fes.
+  const ignore = () => {};
+  process.on("SIGINT", ignore);
   const child = Bun.spawn([...AGENTS[account.agent].command, ...ACCOUNTS[account.agent].login], {
     env: profileEnv(account),
     stdio: ["inherit", "inherit", "inherit"],
   });
-  return (await child.exited) === 0;
+  const exitCode = await child.exited;
+  process.off("SIGINT", ignore);
+  return exitCode === 0;
 }
 
 export async function connectAgent(
   profile: Profile,
   handlers: {
     onUpdate: (update: SessionUpdate) => void;
+    onLimits: (pools: QuotaPool[]) => void;
     onPermission: (request: RequestPermissionRequest) => Promise<RequestPermissionResponse>;
     onQuestion: (request: CreateElicitationRequest) => Promise<CreateElicitationResponse>;
   },
 ) {
+  // Again at every start, because settings can be added to the installed agent after the account was.
+  if (profile.name !== profile.agent) createAccountHome(profile as ExtraAccount);
   mkdirSync(join(FES_HOME, "logs"), { recursive: true });
   const child = Bun.spawn(AGENTS[profile.agent].command, {
     env: profileEnv(profile),
@@ -106,6 +139,7 @@ export async function connectAgent(
 
   const connection = client({ name: "fes" })
     .onNotification(methods.client.session.update, ({ params }) => handlers.onUpdate(params.update))
+    .onNotification(methods.client.quota.statusUpdate, ({ params }) => handlers.onLimits(params.pools))
     .onRequest(methods.client.session.requestPermission, ({ params }) => handlers.onPermission(params))
     .onRequest(methods.client.elicitation.create, ({ params }) => handlers.onQuestion(params))
     .connect(

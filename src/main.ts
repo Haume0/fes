@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
-import { AGENTS, createAccountHome, login } from "./agents.ts";
+import { AGENTS, login } from "./agents.ts";
 import type { ExtraAccount } from "./agents.ts";
-import { createConversation, db, listProfiles, listRecentConversations } from "./db.ts";
+import { addProfile, createConversation, db, listProfiles, listRecentConversations } from "./db.ts";
 import type { Conversation } from "./db.ts";
 
 const USAGE = `fes                       start a conversation in this folder
@@ -12,8 +12,8 @@ fes profile list          list installed agents and extra accounts`;
 const args = process.argv.slice(2);
 
 // The installed agents work without any setup; "fes profile add" is only for more accounts.
-for (const agent of Object.keys(AGENTS)) {
-  if (Bun.which(agent)) db.query("INSERT OR IGNORE INTO profiles (name, agent) VALUES (?, ?)").run(agent, agent);
+for (const agent of Object.keys(AGENTS) as (keyof typeof AGENTS)[]) {
+  if (Bun.which(agent)) addProfile({ name: agent, agent });
 }
 
 if (args[0] === "profile" && args[1] === "add") {
@@ -24,13 +24,11 @@ if (args[0] === "profile" && args[1] === "add") {
     process.exit(1);
   }
 
-  createAccountHome({ name, agent });
   if (!(await login({ name, agent }))) {
     console.error(`Login failed, ${name} was not added.`);
     process.exit(1);
   }
-  // Adding an existing profile is how you log in again, so a duplicate is not an error.
-  db.query("INSERT OR IGNORE INTO profiles (name, agent) VALUES (?, ?)").run(name, agent);
+  addProfile({ name, agent });
   console.log(`${name} is ready.`);
   process.exit(0);
 }

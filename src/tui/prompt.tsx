@@ -1,4 +1,4 @@
-import type { TextareaRenderable } from "@opentui/core";
+import type { PasteEvent, TextareaRenderable } from "@opentui/core";
 import { flushSync, useKeyboard } from "@opentui/react";
 import { basename } from "node:path";
 import { useEffect, useRef, useState } from "react";
@@ -7,12 +7,14 @@ import type { Chat, ChatState } from "../chat.ts";
 import { listPrompts } from "../db.ts";
 import type { Profile } from "../db.ts";
 import { listFiles } from "../files.ts";
+import { clipboardImage, imagePaths, saveImage } from "../images.ts";
 import { List } from "./list.tsx";
 import type { ListItem } from "./list.tsx";
 import { useTheme } from "./theme.tsx";
 
 const FES_COMMANDS = [
   { name: "use", description: "Continue with another agent or account" },
+  { name: "account", description: "Log in to another Claude Code or Codex account" },
   { name: "model", description: "Choose the model" },
   { name: "effort", description: "Choose how long the model thinks" },
   { name: "permissions", description: "Choose what the agent may do without asking" },
@@ -25,6 +27,8 @@ const FES_COMMANDS = [
 const SHORTCUTS = [
   ["/", "commands"],
   ["@", "file paths"],
+  ["!", "run a shell command"],
+  ["ctrl+v", "paste an image"],
   ["↑", "earlier messages"],
   ["tab", "choose the agent"],
   ["shift+tab", "change the mode"],
@@ -120,6 +124,31 @@ export function Prompt({
     onSubmit(text.trim());
   }
 
+  // The images are part of the text, so they are sent where the user put them.
+  async function attach(images: Bun.Image[]) {
+    try {
+      for (const image of images) input.current!.insertText(`${await saveImage(image)} `);
+    } catch {
+      chat.notice("This image cannot be read.");
+    }
+  }
+
+  async function pasteFromClipboard() {
+    const image = await clipboardImage();
+    if (image) await attach([image]);
+    else chat.notice("There is no image in the clipboard.");
+  }
+
+  function handlePaste(event: PasteEvent) {
+    const text = new TextDecoder().decode(event.bytes);
+    const paths = imagePaths(text);
+    // Some terminals answer cmd+v with an empty paste when the clipboard only has an image.
+    if (text && paths.length === 0) return;
+    event.preventDefault();
+    if (text) void attach(paths.map((path) => new Bun.Image(path)));
+    else void pasteFromClipboard();
+  }
+
   function handleChange() {
     const { plainText: text, cursorOffset } = input.current!;
     if (text === "?" && draft === "") {
@@ -132,7 +161,7 @@ export function Prompt({
       setBeforeCursor(input.current!.getTextRange(0, cursorOffset));
       if (text) setShowHelp(false);
     });
-    if (text) chat.openChosen();
+    if (text && !text.startsWith("!")) chat.openChosen();
   }
 
   function recall(text: string) {
@@ -149,6 +178,10 @@ export function Prompt({
       else if (isWorking) chat.stop();
       return;
     }
+    if (key.name === "v" && key.ctrl) {
+      key.preventDefault();
+      return void pasteFromClipboard();
+    }
     if (menu.length > 0) return;
 
     if (key.name === "tab" && !key.shift) {
@@ -159,7 +192,7 @@ export function Prompt({
     const { row } = input.current!.logicalCursor;
     if (key.name === "up" && row === 0 && input.current!.visualCursor.visualRow === 0) {
       key.preventDefault();
-      if (state.queue.length > 0 && !draft) return setInput(chat.takeQueue());
+      if (state.queue.length > 0 && !draft) return setInput(chat.takeLastQueued());
       const history = recalled.current ?? { prompts: listPrompts(cwd), index: -1, draft };
       if (history.index + 1 === history.prompts.length) return;
       history.index++;
@@ -199,6 +232,7 @@ export function Prompt({
             { name: "j", ctrl: true, action: "newline" },
           ]}
           onContentChange={handleChange}
+          onPaste={handlePaste}
           onSubmit={() => submit(input.current!.plainText)}
         />
       </box>
@@ -206,6 +240,10 @@ export function Prompt({
         <box paddingBottom={1} flexShrink={0}>
           <List key={command ?? mention} maxRows={8} items={menu} onPick={(index) => menu[index]!.pick()} onComplete={(index) => menu[index]!.complete()} />
         </box>
+      ) : draft.startsWith("!") ? (
+        <text fg={color.faint} height={2} wrapMode="none" truncate>
+          runs in your shell; the agent sees the output with your next message
+        </text>
       ) : pendingCommand ? (
         <text fg={color.faint} height={2} wrapMode="none" truncate>
           /{pendingCommand.name} {pendingCommand.input!.hint}

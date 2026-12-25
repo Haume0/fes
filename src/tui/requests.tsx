@@ -1,8 +1,10 @@
-import type { ElicitationPropertySchema, ElicitationContentValue, EnumOption } from "@agentclientprotocol/sdk";
+import type { ElicitationPropertySchema, ElicitationContentValue, EnumOption } from "@agentclientprotocol/sdk/unstable";
 import type { ScrollBoxRenderable } from "@opentui/core";
 import { useKeyboard, useTerminalDimensions } from "@opentui/react";
 import { useRef, useState } from "react";
 import type { AgentRequest } from "../chat.ts";
+import type { Limits, Profile } from "../db.ts";
+import { describeLimits, formatReset } from "./limits.ts";
 import { List } from "./list.tsx";
 import { useTheme } from "./theme.tsx";
 import { Diff } from "./transcript.tsx";
@@ -51,6 +53,42 @@ export function Permission({ request, answer }: Extract<AgentRequest, { kind: "p
         }}
       />
       <text fg={color.faint}>enter to choose · pgup/pgdn to scroll · esc to stop</text>
+    </box>
+  );
+}
+
+// Fes never changes the account on its own. It only puts the choice in front of the user, who would
+// otherwise have to switch and send the message again.
+export function LimitReached({
+  profile,
+  resetsAt,
+  answer,
+  profiles,
+  limits,
+}: Extract<AgentRequest, { kind: "limit" }> & { profiles: Profile[]; limits: Record<string, Limits> }) {
+  const { color } = useTheme();
+  const [openedAt] = useState(Date.now);
+  const others = profiles.filter(({ name }) => name !== profile.name);
+  useKeyboard((key) => {
+    if (key.name === "escape") answer(undefined);
+  });
+
+  return (
+    <box flexDirection="column" border borderColor={color.accent} paddingX={1} gap={1} flexShrink={0}>
+      <text fg={color.text}>
+        <strong>{profile.name} reached its limit</strong>
+        {resetsAt && <span fg={color.faint}> resets {formatReset(resetsAt)}</span>}
+      </text>
+      <List
+        isNumbered
+        items={[
+          ...others.map(({ name }) => ({ name: `Continue with ${name}`, description: describeLimits(limits[name], false) })),
+          { name: `Stay on ${profile.name}` },
+        ]}
+        // As with a permission, an enter meant for the input must not decide this.
+        onPick={(index) => Date.now() - openedAt > 500 && answer(others[index])}
+      />
+      <text fg={color.faint}>enter to choose · esc to stay</text>
     </box>
   );
 }

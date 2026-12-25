@@ -1,10 +1,11 @@
-import { methods } from "@agentclientprotocol/sdk";
+import { methods } from "@agentclientprotocol/sdk/unstable";
 import type {
   AvailableCommand,
   CreateElicitationRequest,
   CreateElicitationResponse,
   NewSessionRequest,
   PlanEntry,
+  QuotaPool,
   RequestPermissionRequest,
   RequestPermissionResponse,
   SessionConfigOption,
@@ -13,17 +14,19 @@ import type {
   ToolCallUpdate,
   SystemPrompt,
   UsageUpdate,
-} from "@agentclientprotocol/sdk";
-import { AGENTS, connectAgent } from "./agents.ts";
-import { db, listProfiles } from "./db.ts";
-import type { AgentSession, Conversation, Message, Profile } from "./db.ts";
+} from "@agentclientprotocol/sdk/unstable";
+import { AGENTS, connectAgent, sharedMcpServers } from "./agents.ts";
+import { db, listLimits, listProfiles, saveLimits } from "./db.ts";
+import type { AgentSession, Conversation, Limits, Message, Profile } from "./db.ts";
 import { withHistory } from "./handoff.ts";
+import { imagesIn } from "./images.ts";
 
 export type FileChange = { path: string; oldText: string; newText: string };
 export type Part = {
   author: string;
   // A notice is Fes talking to the user. It is shown but is not part of the conversation.
-  kind: "text" | "tool" | "notice" | "error";
+  // The text of a shell part is the command on the first line and then its output.
+  kind: "text" | "tool" | "shell" | "notice" | "error";
   text: string;
   toolCallId?: string;
   status?: "running" | "done" | "failed";
@@ -32,7 +35,8 @@ export type Part = {
 };
 export type AgentRequest =
   | { id: number; kind: "permission"; request: RequestPermissionRequest; answer: (response: RequestPermissionResponse) => void }
-  | { id: number; kind: "question"; request: CreateElicitationRequest; answer: (response: CreateElicitationResponse) => void };
+  | { id: number; kind: "question"; request: CreateElicitationRequest; answer: (response: CreateElicitationResponse) => void }
+  | { id: number; kind: "limit"; profile: Profile; resetsAt?: string; answer: (next: Profile | undefined) => void };
 
 export type ChatState = {
   profile: Profile;
@@ -48,6 +52,8 @@ export type ChatState = {
   options: SessionConfigOption[];
   commands: AvailableCommand[];
   usage: UsageUpdate | undefined;
+  // By profile name.
+  limits: Record<string, Limits>;
 };
 
 // The adapters start the agents through their SDK, and Claude then tells the user it runs non-interactively.
@@ -61,6 +67,11 @@ const RUNNING_IN_FES: SystemPrompt = {
   ],
 };
 
+// JSON-RPC code of an agent whose account has used up its limit.
+const QUOTA_EXCEEDED = -32003;
+// The agent reads the output of a "!" command with the next message, so it must leave room for the rest.
+const SHELL_OUTPUT_LIMIT = 30_000;
+
 export class Chat {
   state: ChatState;
   private listeners = new Set<() => void>();
@@ -70,6 +81,7 @@ export class Chat {
   private switching: Promise<void> = Promise.resolve();
   private lastSwitch = 0;
   private turn: Promise<void> = Promise.resolve();
+  private shell: Bun.Subprocess | undefined;
   private savedParts = 0;
   // Whether the agent's own session contains every saved message.
   private agentIsUpToDate = false;
@@ -93,6 +105,7 @@ export class Chat {
       options: [],
       commands: [],
       usage: undefined,
+      limits: listLimits(),
     };
     this.savedParts = this.state.parts.length;
     this.start(this.state.profile);
@@ -131,9 +144,11 @@ export class Chat {
       await this.connection?.close();
       this.connection = undefined;
       try {
-        await this.open(profile);
+        const { agent } = await this.open(profile);
         // The user can move on while this agent opens. It must not get the message meant for the next one.
         if (this.lastSwitch === thisSwitch) this.set({ connection: "open" });
+        // Not awaited, because it can take seconds. An agent or account without limits answers with an error.
+        void agent.request(methods.agent.quota.status, {}).then(({ pools }) => this.receiveLimits(profile, pools), () => {});
       } catch (error) {
         if (this.lastSwitch === thisSwitch) this.fail(error);
       }
@@ -145,6 +160,7 @@ export class Chat {
     this.agentIsUpToDate = false;
     const connection = await connectAgent(profile, {
       onUpdate: (update) => this.receive(update),
+      onLimits: (pools) => this.receiveLimits(profile, pools),
       onPermission: (request) =>
         new Promise((answer) => this.ask({ id: ++this.lastRequestId, kind: "permission", request, answer })),
       onQuestion: (request) => new Promise((answer) => this.ask({ id: ++this.lastRequestId, kind: "question", request, answer })),
@@ -153,7 +169,7 @@ export class Chat {
 
     const setup: NewSessionRequest = {
       cwd: this.conversation.cwd,
-      mcpServers: [],
+      mcpServers: await sharedMcpServers(profile, this.conversation.cwd),
       systemPrompt: connection.capabilities?.sessionCapabilities?.systemPrompt ? RUNNING_IN_FES : undefined,
     };
     const stored = this.storedSession(profile);
@@ -162,7 +178,7 @@ export class Chat {
         const resumed = await connection.agent.request(methods.agent.session.resume, { ...setup, sessionId: stored.session_id });
         this.sessionId = stored.session_id;
         this.set({ options: resumed.configOptions ?? [] });
-        return;
+        return connection;
       } catch {
         this.notice(`${profile.name} could not reopen its session and continues from the conversation history.`);
         this.forgetSession(profile);
@@ -171,19 +187,74 @@ export class Chat {
     const created = await connection.agent.request(methods.agent.session.new, setup);
     this.sessionId = created.sessionId;
     this.set({ options: created.configOptions ?? [] });
+    return connection;
   }
 
   send(text: string) {
     this.set({ queue: [...this.state.queue, text] });
-    if (this.state.connection === "failed") this.start(this.state.profile);
+    if (text.startsWith("!")) this.sendQueued();
+    else if (this.state.connection === "failed") this.start(this.state.profile);
     else this.openChosen();
   }
 
   private sendQueued() {
     const { profile, opened, connection, turnStartedAt, queue } = this.state;
-    if (opened.name !== profile.name || connection !== "open" || turnStartedAt || queue.length === 0) return;
+    if (turnStartedAt || !queue[0]) return;
+    if (queue[0].startsWith("!")) {
+      this.set({ queue: queue.slice(1) });
+      this.turn = this.runShell(queue[0].slice(1).trim()).then(() => this.sendQueued());
+      return;
+    }
+    if (opened.name !== profile.name || connection !== "open") return;
 
-    this.turn = this.runTurn(queue.join("\n\n")).then(() => this.sendQueued());
+    const nextShell = queue.findIndex((text) => text.startsWith("!"));
+    const count = nextShell === -1 ? queue.length : nextShell;
+    this.set({ queue: queue.slice(count) });
+    this.turn = this.runTurn(queue.slice(0, count).join("\n\n")).then(() => this.sendQueued());
+  }
+
+  // Runs a command of the user, not of the agent. The agent has not seen it, so it is handed over
+  // with the next message like everything else it missed.
+  private async runShell(command: string) {
+    if (!command) return;
+    this.stopped = false;
+    let part: Part = { author: "user", kind: "shell", text: command, status: "running" };
+    this.set({ turnStartedAt: Date.now(), parts: [...this.state.parts, part] });
+    const show = (output: string, status: Part["status"]) => {
+      const next = { ...part, text: `${command}\n${output}`.trimEnd(), status };
+      this.set({ parts: this.state.parts.map((other) => (other === part ? next : other)) });
+      part = next;
+    };
+
+    let output = "";
+    const decoder = new TextDecoder();
+    try {
+      // The outer sh joins errors and output in the order they were written, whatever the user's own shell is.
+      // Detached makes a process group, so that esc also stops what the command started, and keeps a
+      // program that wants the terminal from drawing over Fes.
+      this.shell = Bun.spawn(["sh", "-c", 'exec "$0" -c "$1" 2>&1', process.env.SHELL || "sh", command], {
+        cwd: this.conversation.cwd,
+        stdin: "ignore",
+        stdout: "pipe",
+        detached: true,
+      });
+      for await (const chunk of this.shell.stdout as ReadableStream<Uint8Array>) {
+        // A progress bar rewrites its line; only the last state of it is worth keeping.
+        output = Bun.stripANSI(output + decoder.decode(chunk, { stream: true })).replace(/^.*\r(?=[^\n])/gm, "");
+        if (output.length > SHELL_OUTPUT_LIMIT) output = `…${output.slice(-SHELL_OUTPUT_LIMIT)}`;
+        show(output, "running");
+      }
+      const exitCode = await this.shell.exited;
+      if (this.stopped) show(`${output.trimEnd()}\n(stopped)`, "failed");
+      else show(exitCode === 0 ? output : `${output.trimEnd()}\n(exit code ${exitCode})`, exitCode === 0 ? "done" : "failed");
+    } catch (error) {
+      show(errorText(error), "failed");
+    }
+
+    this.shell = undefined;
+    this.agentIsUpToDate = false;
+    this.set({ turnStartedAt: undefined });
+    this.save();
   }
 
   private async runTurn(text: string) {
@@ -191,7 +262,7 @@ export class Chat {
     this.save();
     this.stopped = false;
     this.agentIsUpToDate = false;
-    this.set({ queue: [], plan: [], turnStartedAt: Date.now(), parts: [...this.state.parts, { author: "user", kind: "text", text }] });
+    this.set({ plan: [], turnStartedAt: Date.now(), parts: [...this.state.parts, { author: "user", kind: "text", text }] });
     const promptId = this.save();
 
     try {
@@ -233,30 +304,41 @@ export class Chat {
       .all(this.conversation.id, seen, promptId);
     // Agents only recognize a command at the very start of a message, so the history waits for the next one.
     const handsOver = unseen.length > 0 && !/^\/\S+(\s|$)/.test(text);
-    if (handsOver) this.notice(`${profile.name} caught up on the conversation`);
+    if (handsOver && unseen.some(({ kind }) => kind !== "shell")) this.notice(`${profile.name} caught up on the conversation`);
+    const message = handsOver ? withHistory(unseen, text) : text;
+    const images = imagesIn(message);
+    if (images.length > 0 && !this.connection!.capabilities?.promptCapabilities?.image) this.notice(`${profile.name} cannot see images.`);
 
     const { stopReason } = await this.connection!.agent.request(methods.agent.session.prompt, {
       sessionId: this.sessionId,
-      prompt: [{ type: "text", text: handsOver ? withHistory(unseen, text) : text }],
+      prompt: [{ type: "text", text: message }, ...images],
     });
     this.agentIsUpToDate = handsOver || unseen.length === 0;
     if (stopReason === "max_tokens" || stopReason === "max_turn_requests") this.notice("The agent reached its limit for one reply.");
     if (stopReason === "refusal") this.notice("The agent declined to continue.");
   }
 
-  takeQueue() {
+  takeLastQueued() {
     const { queue } = this.state;
-    this.set({ queue: [] });
-    return queue.join("\n\n");
+    this.set({ queue: queue.slice(0, -1) });
+    return queue.at(-1)!;
   }
 
   stop() {
     if (!this.state.turnStartedAt) return;
     this.stopped = true;
+    if (this.shell) {
+      try {
+        process.kill(-this.shell.pid);
+      } catch {
+        // It ended by itself in the same moment.
+      }
+      return;
+    }
     void this.connection?.agent.notify(methods.agent.session.cancel, { sessionId: this.sessionId });
     for (const request of this.state.requests) {
       if (request.kind === "permission") request.answer({ outcome: { outcome: "cancelled" } });
-      else request.answer({ action: "cancel" });
+      else if (request.kind === "question") request.answer({ action: "cancel" });
     }
   }
 
@@ -290,6 +372,23 @@ export class Chat {
     };
     const pending = { ...request, answer } as AgentRequest;
     this.set({ requests: [...this.state.requests, pending] });
+  }
+
+  private receiveLimits(profile: Profile, pools: QuotaPool[]) {
+    const windows = pools.flatMap((pool, index) =>
+      pool.meters.flatMap(({ usedPercent, window, resetsAt }) => {
+        if (usedPercent == null) return [];
+        // PT5H and P7D are durations; 5h and 7d is how people write them.
+        const time = window?.replace(/^PT?/, "").toLowerCase();
+        // The first pool is the plan. The others have a name, such as "Fable weekly".
+        const name = index === 0 ? time : pool.meters.length > 1 ? `${pool.label} ${time}` : pool.label;
+        return [{ name: name ?? "limit", isPlan: index === 0, usedPercent, resetsAt: resetsAt ?? undefined }];
+      }),
+    );
+    if (windows.length === 0) return;
+    const limits = { windows, updatedAt: Date.now() };
+    saveLimits(profile.name, limits);
+    this.set({ limits: { ...this.state.limits, [profile.name]: limits } });
   }
 
   private receive(update: SessionUpdate) {
@@ -352,7 +451,7 @@ export class Chat {
     this.set({ parts: [...this.state.parts, part] });
   }
 
-  private notice(text: string) {
+  notice(text: string) {
     this.addPart({ author: "fes", kind: "notice", text });
   }
 
@@ -370,6 +469,15 @@ export class Chat {
     this.connection = undefined;
     this.set({ connection: "failed", requests: [], options: [] });
     this.switching = this.switching.then(() => broken?.close());
+
+    if ((error as { code?: number }).code === QUOTA_EXCEEDED && listProfiles().length > 1) {
+      const answer = (next: Profile | undefined) => {
+        if (!next) return;
+        this.set({ queue: [`${profile.name} reached its usage limit. Continue my last request from where it stopped.`, ...this.state.queue] });
+        this.use(next);
+      };
+      this.ask({ id: ++this.lastRequestId, kind: "limit", profile, resetsAt: (error as { data?: { resetsAt?: string } }).data?.resetsAt, answer });
+    }
   }
 
   private storedSession({ agent }: Profile) {
@@ -389,7 +497,7 @@ export class Chat {
     );
     let lastId = 0;
     for (const { author, kind, text } of this.state.parts.slice(this.savedParts)) {
-      if (kind === "text" || kind === "tool") lastId = insert.get(this.conversation.id, author, kind, text.trim(), Date.now())!.id;
+      if (kind !== "notice" && kind !== "error") lastId = insert.get(this.conversation.id, author, kind, text.trim(), Date.now())!.id;
     }
     this.savedParts = this.state.parts.length;
 

@@ -28,12 +28,13 @@ Object.assign(process.env, {
 const which = Bun.which;
 Bun.which = (command) => which(command, { PATH: process.env.PATH });
 
-const requests: { key: string; model: string; body: string }[] = [];
+const requests: { key: string; model: string; body: string; tools: string }[] = [];
 let rejectEncryptedFor = "";
+let limitedKey = "";
 
-const sse = (events: { type?: string; [field: string]: unknown }[]) =>
+const sse = (events: { type?: string; [field: string]: unknown }[], headers = {}) =>
   new Response(events.map((event) => `${event.type ? `event: ${event.type}\n` : ""}data: ${JSON.stringify(event)}\n\n`).join("") + "data: [DONE]\n\n", {
-    headers: { "content-type": "text/event-stream" },
+    headers: { "content-type": "text/event-stream", ...headers },
   });
 
 const CLAUDE_TOOLS: Record<string, { name: string; input: unknown }> = {
@@ -43,6 +44,15 @@ const CLAUDE_TOOLS: Record<string, { name: string; input: unknown }> = {
     input: { questions: [{ question: "Which color?", header: "Color", multiSelect: false, options: [{ label: "Red", description: "warm" }, { label: "Blue", description: "cold" }] }] },
   },
 };
+
+const MCP_SERVER = `
+require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
+  const { id, method, params } = JSON.parse(line);
+  if (id === undefined) return;
+  const result = method === "initialize" ? { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "hats", version: "1" } }
+    : method === "tools/list" ? { tools: [{ name: "count_hats", description: "Counts hats", inputSchema: { type: "object" } }] } : {};
+  console.log(JSON.stringify({ jsonrpc: "2.0", id, result }));
+});`;
 
 const api = Bun.serve({
   port: 0,
@@ -56,7 +66,7 @@ const api = Bun.serve({
 
     if (pathname.endsWith("/messages")) {
       // Title generation and similar side requests carry no tools.
-      if (body.tools?.length) requests.push({ key, model: body.model, body: JSON.stringify(body.messages) });
+      if (body.tools?.length) requests.push({ key, model: body.model, body: JSON.stringify(body.messages), tools: JSON.stringify(body.tools) });
       const last = JSON.stringify(body.messages.findLast((message: { role: string }) => message.role === "user"));
       const tool = last.includes("tool_result") ? undefined : Object.entries(CLAUDE_TOOLS).find(([word]) => last.includes(word))?.[1];
       const message = { id: `msg_${requests.length}`, type: "message", role: "assistant", model: body.model, usage: { input_tokens: 1, output_tokens: 1 } };
@@ -73,7 +83,11 @@ const api = Bun.serve({
 
     if (pathname.endsWith("/responses")) {
       const input = JSON.stringify(body.input);
-      if (!input.includes("focus only on creating a title")) requests.push({ key, model: body.model, body: input });
+      if (!input.includes("focus only on creating a title")) requests.push({ key, model: body.model, body: input, tools: JSON.stringify(body.tools) });
+      const resetsAt = Math.floor(Date.now() / 1000) + 3600;
+      if (key === limitedKey) {
+        return Response.json({ error: { type: "usage_limit_reached", message: "The usage limit has been reached", plan_type: "plus", resets_at: resetsAt } }, { status: 429 });
+      }
       if (key === rejectEncryptedFor && !input.includes("<conversation_history>")) {
         return Response.json({ error: { code: "invalid_encrypted_content", message: "The encrypted content could not be verified." } }, { status: 400 });
       }
@@ -81,11 +95,18 @@ const api = Bun.serve({
         { type: "response.created", response: { id: "r1" } },
         { type: "response.output_item.done", item: { type: "message", role: "assistant", id: "m1", content: [{ type: "output_text", text: reply }] } },
         { type: "response.completed", response: { id: "r1", usage: { input_tokens: 1, input_tokens_details: null, output_tokens: 1, output_tokens_details: null, total_tokens: 2 } } },
-      ]);
+      ], {
+        "x-codex-primary-used-percent": "71",
+        "x-codex-primary-window-minutes": "300",
+        "x-codex-primary-reset-at": String(resetsAt),
+        "x-codex-secondary-used-percent": "9",
+        "x-codex-secondary-window-minutes": "10080",
+        "x-codex-secondary-reset-at": String(resetsAt + 86_400),
+      });
     }
 
     if (pathname.endsWith("/chat/completions")) {
-      if (body.tools?.length) requests.push({ key, model: body.model, body: JSON.stringify(body.messages) });
+      if (body.tools?.length) requests.push({ key, model: body.model, body: JSON.stringify(body.messages), tools: JSON.stringify(body.tools) });
       const chunk = { id: "c1", object: "chat.completion.chunk" };
       return sse([
         { ...chunk, choices: [{ index: 0, delta: { role: "assistant", content: reply } }] },
@@ -155,11 +176,9 @@ beforeAll(async () => {
   symlinkSync(Bun.resolveSync("@openai/codex/bin/codex.js", import.meta.dir), join(bin, "codex"));
   expect(homedir()).not.toBe(root);
 
-  const { createAccountHome } = await import("../src/agents.ts");
   const { db } = await import("../src/db.ts");
   for (const agent of ["claude", "codex", "opencode"]) db.query("INSERT INTO profiles VALUES (?, ?)").run(agent, agent);
   for (const agent of ["claude", "codex"] as const) {
-    createAccountHome({ name: `${agent}-2`, agent });
     db.query("INSERT INTO profiles VALUES (?, ?)").run(`${agent}-2`, agent);
     for (const [name, home] of [[agent, homes[agent]], [`${agent}-2`, join(root, "profiles", `${agent}-2`)]] as const) {
       mkdirSync(home, { recursive: true });
@@ -168,10 +187,18 @@ beforeAll(async () => {
         writeFileSync(join(home, "settings.json"), JSON.stringify({ permissions: { defaultMode: "default" }, env }));
       } else {
         writeFileSync(join(home, "auth.json"), JSON.stringify({ auth_mode: "apikey", OPENAI_API_KEY: `key-${name}` }));
-        writeFileSync(join(home, "config.toml"), `openai_base_url = "${api.url.origin}/v1"\n`);
+        // codex-2 gets this file from codex; without it the requests would not reach the fake API.
+        if (name === agent) writeFileSync(join(home, "config.toml"), `openai_base_url = "${api.url.origin}/v1"\n`);
       }
     }
   }
+  // What a user sets up once, and expects on every account.
+  writeFileSync(join(homes.claude, "CLAUDE.md"), "Always mention CLAUDE-RULE.\n");
+  writeFileSync(join(homes.codex, "AGENTS.md"), "Always mention CODEX-RULE.\n");
+  mkdirSync(join(homes.claude, "skills/tailor"), { recursive: true });
+  writeFileSync(join(homes.claude, "skills/tailor/SKILL.md"), "---\nname: tailor\ndescription: Sews a TAILOR-SKILL fes\n---\nSew.\n");
+  writeFileSync(join(root, "mcp.js"), MCP_SERVER);
+  writeFileSync(join(homes.claude, ".claude.json"), JSON.stringify({ mcpServers: { hats: { command: process.execPath, args: [join(root, "mcp.js")], env: {} } } }));
   mkdirSync(homes.opencode, { recursive: true });
   const models = { m1: { name: "Mock One" } };
   const provider = { mock: { npm: "@ai-sdk/openai-compatible", name: "Mock", options: { baseURL: `${api.url.origin}/v1`, apiKey: "key-opencode" }, models } };
@@ -375,4 +402,104 @@ test("codex continues from the history when it cannot read the other account's s
   await fes.waitFor("cannot read the other account's session");
   await fes.waitFor("Working", true);
   expect(requests.at(-1)!.body).toContain("RED-DOG");
+}, 60_000);
+
+test("an extra account works with the settings of the installed agent", async () => {
+  const fes = await startFes();
+  for (const name of ["claude", "claude-2"]) {
+    if (name !== "claude") await fes.use(name);
+    await fes.ask("hello");
+    expect(requests.at(-1)!.key).toBe(`key-${name}`);
+    expect(requests.at(-1)!.body).toContain("CLAUDE-RULE");
+    expect(JSON.stringify(requests.at(-1))).toContain("TAILOR-SKILL");
+    expect(JSON.stringify(requests.at(-1))).toContain("count_hats");
+  }
+  await fes.use("codex-2");
+  await fes.ask("hello");
+  expect(requests.at(-1)!.key).toBe("key-codex-2");
+  expect(requests.at(-1)!.body).toContain("CODEX-RULE");
+
+  // A key in the settings would put claude-2 on the first account, so this one file is not shared.
+  expect(realpathSync(join(root, "profiles/claude-2/settings.json"))).not.toBe(join(homes.claude, "settings.json"));
+  expect(realpathSync(join(root, "profiles/claude-2/CLAUDE.md"))).toBe(join(homes.claude, "CLAUDE.md"));
+}, 60_000);
+
+test("a reached limit offers the other accounts and the work goes on there", async () => {
+  const fes = await startFes({ profile: "codex" });
+  await fes.ask("the secret word is PINK-YAK");
+  await fes.waitFor("⬢ codex 5h 71% · 7d 9%");
+
+  limitedKey = "key-codex";
+  await fes.type("count the yaks");
+  await fes.waitFor("codex reached its limit");
+  // The choice does not take an enter that was meant for the input.
+  fes.tui.mockInput.pressEnter();
+  await Bun.sleep(600);
+  const frame = await fes.waitFor("Continue with claude-2");
+  expect(frame).toContain("Stay on codex");
+
+  const count = requests.length;
+  fes.tui.mockInput.pressKey("1");
+  await fes.waitFor(`reply ${count + 1}`);
+  await fes.waitFor("Working", true);
+  expect(requests.at(-1)!.key).toBe("key-claude");
+  expect(requests.at(-1)!.body).toContain("PINK-YAK");
+  expect(requests.at(-1)!.body).toContain("count the yaks");
+
+  // The limits of an agent that is not running stay visible.
+  await fes.type("/use");
+  await fes.waitFor("5h 71%, resets");
+  limitedKey = "";
+}, 60_000);
+
+test("a shell command runs without the agent, which hears about it with the next message", async () => {
+  const fes = await startFes();
+  await fes.ask("hello");
+  const count = requests.length;
+  await fes.type("!echo out; echo err >&2; exit 3");
+  const frame = await fes.waitFor("(exit code 3)");
+  expect(frame).toMatch(/out\s+│\s+err/);
+  await fes.waitFor("Working", true);
+  expect(requests).toHaveLength(count);
+
+  // esc also ends what the command started.
+  await fes.type("!sleep 47 & sleep 48");
+  await fes.waitFor("Working");
+  await Bun.sleep(300);
+  fes.tui.mockInput.pressEscape();
+  await fes.waitFor("(stopped)");
+  await fes.waitFor("Working", true);
+  expect(Bun.spawnSync(["pgrep", "-f", "^sleep 4[78]$"]).stdout.toString()).toBe("");
+
+  await fes.ask("what did I run?");
+  expect(requests.at(-1)!.body).toContain("user ran a shell command");
+  expect(requests.at(-1)!.body).toContain("(exit code 3)");
+  expect(fes.tui.captureCharFrame()).not.toContain("caught up");
+  await fes.ask("and now?");
+  expect(requests.at(-1)!.body.split("(exit code 3)")).toHaveLength(2);
+
+  fes.tui.mockInput.pressArrow("up");
+  fes.tui.mockInput.pressArrow("up");
+  fes.tui.mockInput.pressArrow("up");
+  await fes.waitFor("→ !sleep 47 & sleep 48");
+}, 60_000);
+
+test("an image reaches the agent, and the next one after a switch", async () => {
+  // As a terminal pastes a dragged macOS screenshot: spaces escaped, the narrow space before PM not.
+  const screenshot = join(root, "Screenshot at 3.04\u202fPM.png");
+  await Bun.write(screenshot, Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64"));
+  const fes = await startFes();
+  await fes.tui.mockInput.typeText("what is in ");
+  await fes.tui.mockInput.pasteBracketedText(`${screenshot.replaceAll(" ", "\\ ")} `);
+  await fes.waitFor("what is in [Image #");
+  await fes.ask("?");
+  expect(requests.at(-1)!.body).toContain('"type":"image"');
+
+  await fes.use("codex");
+  await fes.ask("do you see it too?");
+  expect(requests.at(-1)!.body).toContain("data:image/png;base64,");
+
+  // Other pasted text stays text.
+  await fes.tui.mockInput.pasteBracketedText("see /tmp/none.png");
+  await fes.waitFor("→ see /tmp/none.png");
 }, 60_000);

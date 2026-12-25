@@ -1,25 +1,28 @@
-import type { SessionConfigOption, SessionConfigSelectOption } from "@agentclientprotocol/sdk";
+import type { SessionConfigOption, SessionConfigSelectOption } from "@agentclientprotocol/sdk/unstable";
 import type { ScrollBoxRenderable, TextareaRenderable } from "@opentui/core";
 import { useKeyboard, useRenderer, useSelectionHandler, useTerminalDimensions } from "@opentui/react";
 import { homedir } from "node:os";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { login } from "../agents.ts";
+import type { ExtraAccount } from "../agents.ts";
 import { Chat } from "../chat.ts";
 import type { ChatState } from "../chat.ts";
-import { createConversation, listProfiles, listRecentConversations } from "../db.ts";
-import type { Conversation, Profile } from "../db.ts";
+import { addProfile, createConversation, listProfiles, listRecentConversations } from "../db.ts";
+import type { Conversation, Limits, Profile } from "../db.ts";
 import { Header } from "./header.tsx";
 import { Home, timeAgo } from "./home.tsx";
+import { describeLimits, shownWindows } from "./limits.ts";
 import { List } from "./list.tsx";
 import type { ListItem } from "./list.tsx";
 import { Prompt } from "./prompt.tsx";
-import { Permission, Question } from "./requests.tsx";
+import { LimitReached, Permission, Question } from "./requests.tsx";
 import { useTheme } from "./theme.tsx";
 import { TranscriptPart } from "./transcript.tsx";
 
 // Fes commands that open a setting of the agent, by the category ACP gives it.
 const SETTING_COMMANDS = { model: "model", effort: "thought_level", permissions: "mode" };
 
-type PickerKind = "use" | "resume" | keyof typeof SETTING_COMMANDS;
+type PickerKind = "use" | "account" | "resume" | keyof typeof SETTING_COMMANDS;
 type PickerItem = ListItem & { pick: () => void };
 
 const choicesOf = (option: SessionConfigOption | undefined): SessionConfigSelectOption[] =>
@@ -45,7 +48,7 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
   const input = useRef<TextareaRenderable>(null);
   const transcript = useRef<ScrollBoxRenderable>(null);
 
-  const [profiles] = useState(listProfiles);
+  const [profiles, setProfiles] = useState(listProfiles);
   const { cwd } = chat.conversation;
   const request = state.requests[0];
   const isWorking = state.turnStartedAt !== undefined;
@@ -65,7 +68,7 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
     const [, command, argument = ""] = text.match(/^\/(\S+)\s*(.*)$/) ?? [];
     if (command === "exit" || command === "quit") return onExit(chat);
     if (command === "clear" || command === "new") return openConversation(createConversation(cwd, state.profile.name));
-    if (command === "use" || command === "resume" || (command && command in SETTING_COMMANDS)) {
+    if (command === "use" || command === "account" || command === "resume" || (command && command in SETTING_COMMANDS)) {
       const kind = command as PickerKind;
       const filter = argument.toLowerCase();
       const matches = pickerItems(kind).filter(({ name }) => name.toLowerCase().includes(filter));
@@ -75,6 +78,23 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
       return setPicker({ kind, filter: argument });
     }
     chat.send(text);
+  }
+
+  async function addAccount(agent: ExtraAccount["agent"]) {
+    let number = 2;
+    while (profiles.some(({ name }) => name === `${agent}-${number}`)) number++;
+    const account = { name: `${agent}-${number}`, agent };
+
+    await renderer.suspend();
+    console.log(`\nLog in with the account that becomes ${account.name}. ctrl+c goes back to Fes.\n`);
+    const isLoggedIn = await login(account);
+    await renderer.resume();
+    if (!isLoggedIn) return chat.notice(`${account.name} was not added, because the login did not finish.`);
+
+    addProfile(account);
+    setProfiles(listProfiles());
+    chat.use(account);
+    chat.openChosen();
   }
 
   function changeMode() {
@@ -126,7 +146,7 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
     <box flexDirection="column" width="100%" height="100%" paddingX={2} paddingTop={1}>
       <scrollbox ref={transcript} flexGrow={1} stickyScroll stickyStart="bottom" scrollbarOptions={{ visible: false }} contentOptions={{ flexDirection: "column" }}>
         <Header profile={state.profile} session={session} cwd={cwd} />
-        {state.parts.length === 0 && <Home cwd={cwd} rows={Math.min(8, height - 22)} agents={<Agents chat={chat} profiles={profiles} current={state.profile} />} />}
+        {state.parts.length === 0 && <Home cwd={cwd} rows={Math.min(8, height - 22)} agents={<Agents chat={chat} profiles={profiles} current={state.profile} limits={state.limits} />} />}
         {state.parts.map((part, index) => (
           <TranscriptPart
             key={index}
@@ -143,6 +163,7 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
 
       {request?.kind === "permission" && <Permission key={request.id} {...request} />}
       {request?.kind === "question" && <Question key={request.id} {...request} />}
+      {request?.kind === "limit" && <LimitReached key={request.id} {...request} profiles={profiles} limits={state.limits} />}
       {!request && picker && (
         <Picker
           title={picker.kind}
@@ -156,8 +177,8 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
         <box flexDirection="column" flexShrink={0} paddingBottom={1}>
           {/* The home screen already lists the agents. */}
           {state.parts.length > 0 && (
-            <box flexDirection="row" height={1} columnGap={2}>
-              <Agents chat={chat} profiles={profiles} current={state.profile} />
+            <box flexDirection="row" flexWrap="wrap" columnGap={3}>
+              <Agents chat={chat} profiles={profiles} current={state.profile} limits={state.limits} />
             </box>
           )}
           <text fg={color.muted} wrapMode="none" truncate>
@@ -180,13 +201,18 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
     if (kind === "use") {
       return profiles.map((profile) => ({
         name: profile.name,
-        description: profile.name === profile.agent ? undefined : `another ${profile.agent} account`,
+        description: describeLimits(state.limits[profile.name], profile.name === state.opened.name),
         isCurrent: profile.name === state.profile.name,
         pick: () => {
           chat.use(profile);
           chat.openChosen();
         },
       }));
+    }
+    if (kind === "account") {
+      return (["claude", "codex"] as const)
+        .filter((agent) => Bun.which(agent))
+        .map((agent) => ({ name: agent, description: "opens its own login, then this conversation goes on there", pick: () => void addAccount(agent) }));
     }
     if (kind === "resume") {
       return listRecentConversations(cwd).map((conversation) => ({
@@ -316,15 +342,26 @@ function describeSession({ options, usage, parts }: ChatState) {
   return facts.filter(Boolean).join(" · ") || " ";
 }
 
-function Agents({ chat, profiles, current }: { chat: Chat; profiles: Profile[]; current: Profile }) {
+function Agents({ chat, profiles, current, limits }: { chat: Chat; profiles: Profile[]; current: Profile; limits: Record<string, Limits> }) {
   const { color } = useTheme();
   return (
     <>
       {profiles.map((profile) => {
         const isCurrent = profile.name === current.name;
+        const windows = shownWindows(limits[profile.name]);
+        // For the others one number is enough to choose: the limit that is closest to running out.
+        const fullest = windows.toSorted((a, b) => b.usedPercent - a.usedPercent).slice(0, 1);
         return (
           <text key={profile.name} flexShrink={0} fg={isCurrent ? color.text : color.muted} onMouseDown={() => chat.use(profile)}>
             <span fg={isCurrent ? color.accent : color.faint}>⬢</span> {profile.name}
+            {(isCurrent ? windows : fullest).map(({ name, usedPercent }, index) => (
+              <span key={name} fg={color.faint}>
+                {index > 0 ? " · " : " "}
+                <span fg={usedPercent >= 90 ? color.accent : color.faint}>
+                  {name} {Math.round(usedPercent)}%
+                </span>
+              </span>
+            ))}
           </text>
         );
       })}
