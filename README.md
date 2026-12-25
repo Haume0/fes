@@ -47,7 +47,7 @@ fes
 The first start downloads the adapters that connect Fes to Claude Code and Codex, about 100 MB, into `~/.fes`.
 
 > [!NOTE]
-> Fes is at an early stage. It is used on Windows and tested on Linux; nobody has tried it on macOS yet.
+> Fes is at an early stage. The tests pass on Windows, macOS and Linux, but only Windows sees daily use so far.
 
 ## Switching
 

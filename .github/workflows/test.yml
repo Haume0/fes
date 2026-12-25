@@ -24,3 +24,20 @@ jobs:
         env:
           # The default on Windows is a shortened path on another drive, where the tests cannot link the agents.
           TEMP: ${{ runner.temp }}
+      # The tests run from the repository; users get the package and its adapters another way.
+      - name: Install the package
+        shell: bash
+        run: |
+          bun pm pack --filename fes-agent.tgz
+          bun add -g "./fes-agent.tgz"
+          export PATH="$(bun pm bin -g):$PATH"
+          fes --version
+          fes --help
+          cd "$(bun pm bin -g)/../install/global/node_modules/fes-agent"
+          bun -e '
+            const { AGENTS, installAdapter } = await import("./src/agents.ts");
+            for (const agent of ["claude", "codex"]) {
+              await installAdapter(agent);
+              if (!(await Bun.file(AGENTS[agent].command[1]).exists())) throw new Error(`no adapter for ${agent}`);
+            }
+          '
