@@ -18,6 +18,7 @@ const FES_COMMANDS = [
   { name: "model", description: "Choose the model" },
   { name: "effort", description: "Choose how long the model thinks" },
   { name: "permissions", description: "Choose what the agent may do without asking" },
+  { name: "diff", description: "Review the changes that are not committed" },
   { name: "resume", alias: "continue", description: "Open an earlier conversation in this folder" },
   { name: "clear", alias: "new", description: "Start a new conversation" },
   { name: "help", description: "Show the shortcuts" },
@@ -30,6 +31,7 @@ const SHORTCUTS = [
   ["!", "run a shell command"],
   ["ctrl+v", "paste an image"],
   ["↑", "earlier messages"],
+  ["↓", "review the changes"],
   ["tab", "choose the agent"],
   ["shift+tab", "change the mode"],
   ["ctrl+o", "show diffs and output"],
@@ -47,6 +49,7 @@ export function Prompt({
   input,
   isActive,
   onSubmit,
+  onReview,
   children,
 }: {
   chat: Chat;
@@ -55,6 +58,7 @@ export function Prompt({
   input: RefObject<TextareaRenderable | null>;
   isActive: boolean;
   onSubmit: (text: string) => void;
+  onReview: () => void;
   children: ReactNode;
 }) {
   const { color } = useTheme();
@@ -205,6 +209,9 @@ export function Prompt({
       const index = --recalled.current.index;
       if (index < 0) recalled.current = undefined;
       recall(prompts[index] ?? draft);
+    } else if (key.name === "down" && !draft) {
+      key.preventDefault();
+      onReview();
     }
   });
 

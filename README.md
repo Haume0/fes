@@ -23,6 +23,7 @@ Fes uses the installed agents with their own login and settings. `fes --continue
 | `!git status` | run a shell command; the agent sees the output with your next message |
 | `ctrl+v` | paste an image; dragging an image file into the terminal works too |
 | `↑` | earlier messages in this folder, or the last queued one to edit it |
+| `↓` | review the changes that are not committed, file by file |
 | `tab` | choose the next agent or account; it opens when you start typing |
 | `/use codex` | go straight to one, or click its name |
 | `/model`, `/effort`, `/permissions` | the agent's own settings; `/model fable` picks directly |

@@ -364,6 +364,35 @@ test("an edit waits for permission and the next agent hears about it", async () 
   expect(requests.at(-1)!.body).toContain("note.txt");
 }, 60_000);
 
+test("the changes can be reviewed while the agent works, without answering it", async () => {
+  await Bun.$`git init -q`.cwd(cwd);
+  rmSync(join(cwd, "note.txt"), { force: true });
+  const fes = await startFes();
+  await fes.type("CREATE-FILE please");
+  fes.tui.mockInput.pressArrow("down");
+  await fes.waitFor("claude is waiting for you");
+  // The keys of the permission behind the review must not reach it.
+  await Bun.sleep(600);
+  fes.tui.mockInput.pressKey("1");
+  fes.tui.mockInput.pressEnter();
+  await Bun.sleep(300);
+  expect(existsSync(join(cwd, "note.txt"))).toBe(false);
+
+  fes.tui.mockInput.pressEscape();
+  await fes.waitFor("Allow this?");
+  await Bun.sleep(600);
+  fes.tui.mockInput.pressKey("1");
+  await fes.waitFor("1 file edited (↓ to review)");
+  await fes.waitFor("Working", true);
+
+  await fes.type("/diff");
+  const frame = await fes.waitFor("note.txt  +1 -0 · new · claude");
+  expect(frame).toContain("1 + hi");
+  expect(frame).not.toContain("Reply");
+  fes.tui.mockInput.pressEscape();
+  await fes.waitFor("Reply");
+}, 60_000);
+
 test("claude can ask the user a question", async () => {
   const fes = await startFes();
   await fes.type("ASK-ME something");

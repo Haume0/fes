@@ -16,6 +16,7 @@ import { List } from "./list.tsx";
 import type { ListItem } from "./list.tsx";
 import { Prompt } from "./prompt.tsx";
 import { LimitReached, Permission, Question } from "./requests.tsx";
+import { Review } from "./review.tsx";
 import { useTheme } from "./theme.tsx";
 import { TranscriptPart } from "./transcript.tsx";
 
@@ -43,6 +44,7 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
   const [chat, setChat] = useState(initial);
   const state = useSyncExternalStore(chat.subscribe, chat.getState);
   const [picker, setPicker] = useState<{ kind: PickerKind; filter: string }>();
+  const [isReviewing, setIsReviewing] = useState(false);
   const [showDetails, setShowDetails] = useState(false);
   const [isLeaving, setIsLeaving] = useState(false);
   const input = useRef<TextareaRenderable>(null);
@@ -67,6 +69,7 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
 
     const [, command, argument = ""] = text.match(/^\/(\S+)\s*(.*)$/) ?? [];
     if (command === "exit" || command === "quit") return onExit(chat);
+    if (command === "diff") return setIsReviewing(true);
     if (command === "clear" || command === "new") return openConversation(createConversation(cwd, state.profile.name));
     if (command === "use" || command === "account" || command === "resume" || (command && command in SETTING_COMMANDS)) {
       const kind = command as PickerKind;
@@ -112,6 +115,11 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
   }, [isLeaving]);
 
   useKeyboard((key) => {
+    // The review has its own keys; esc there must not stop the agent behind it.
+    if (isReviewing) {
+      if (key.ctrl && key.name === "c") setIsReviewing(false);
+      return;
+    }
     if (key.ctrl && key.name === "c") {
       key.preventDefault();
       if (picker) setPicker(undefined);
@@ -144,7 +152,8 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
 
   return (
     <box flexDirection="column" width="100%" height="100%" paddingX={2} paddingTop={1}>
-      <scrollbox ref={transcript} flexGrow={1} stickyScroll stickyStart="bottom" scrollbarOptions={{ visible: false }} contentOptions={{ flexDirection: "column" }}>
+      {isReviewing && <Review cwd={cwd} parts={state.parts} waiting={request && state.opened.name} onClose={() => setIsReviewing(false)} />}
+      <scrollbox ref={transcript} visible={!isReviewing} flexGrow={1} stickyScroll stickyStart="bottom" scrollbarOptions={{ visible: false }} contentOptions={{ flexDirection: "column" }}>
         <Header profile={state.profile} session={session} cwd={cwd} />
         {state.parts.length === 0 && <Home cwd={cwd} rows={Math.min(8, height - 22)} agents={<Agents chat={chat} profiles={profiles} current={state.profile} limits={state.limits} />} />}
         {state.parts.map((part, index) => (
@@ -159,11 +168,12 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
         ))}
       </scrollbox>
 
-      <Status state={state} />
+      {!isReviewing && <Status state={state} />}
 
-      {request?.kind === "permission" && <Permission key={request.id} {...request} />}
-      {request?.kind === "question" && <Question key={request.id} {...request} />}
-      {request?.kind === "limit" && <LimitReached key={request.id} {...request} profiles={profiles} limits={state.limits} />}
+      {/* Not even hidden during a review, because their keys would still answer. */}
+      {!isReviewing && request?.kind === "permission" && <Permission key={request.id} {...request} />}
+      {!isReviewing && request?.kind === "question" && <Question key={request.id} {...request} />}
+      {!isReviewing && request?.kind === "limit" && <LimitReached key={request.id} {...request} profiles={profiles} limits={state.limits} />}
       {!request && picker && (
         <Picker
           title={picker.kind}
@@ -173,8 +183,8 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
           onClose={() => setPicker(undefined)}
         />
       )}
-      <Prompt chat={chat} state={state} profiles={profiles} input={input} isActive={!request && !picker} onSubmit={submit}>
-        <box flexDirection="column" flexShrink={0} paddingBottom={1}>
+      <Prompt chat={chat} state={state} profiles={profiles} input={input} isActive={!request && !picker && !isReviewing} onSubmit={submit} onReview={() => setIsReviewing(true)}>
+        <box visible={!isReviewing} flexDirection="column" flexShrink={0} paddingBottom={1}>
           {/* The home screen already lists the agents. */}
           {state.parts.length > 0 && (
             <box flexDirection="row" flexWrap="wrap" columnGap={3}>
@@ -337,7 +347,7 @@ function describeSession({ options, usage, parts }: ChatState) {
     settingName(options, "model"),
     settingName(options, "thought_level"),
     usage && usage.size > 0 && `${Math.round((usage.used / usage.size) * 100)}% context used`,
-    editedFiles > 0 && `${editedFiles} ${editedFiles === 1 ? "file" : "files"} edited`,
+    editedFiles > 0 && `${editedFiles} ${editedFiles === 1 ? "file" : "files"} edited (↓ to review)`,
   ];
   return facts.filter(Boolean).join(" · ") || " ";
 }
