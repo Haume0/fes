@@ -12,12 +12,14 @@ const AGENTS = {
     adapter: "@agentclientprotocol/claude-agent-acp",
     login: ["--cli", "auth", "login"],
     homeVariable: "CLAUDE_CONFIG_DIR",
+    installedHome: process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude"),
     shared: ["projects"],
   },
   codex: {
     adapter: "@agentclientprotocol/codex-acp",
     login: ["cli", "login"],
     homeVariable: "CODEX_HOME",
+    installedHome: process.env.CODEX_HOME ?? join(homedir(), ".codex"),
     shared: ["sessions", "thread-writer-locks"],
   },
 };
@@ -32,24 +34,31 @@ const profileHome = (profile: Profile) => join(FES_HOME, "profiles", profile.nam
 function profileEnv(profile: Profile) {
   const env: Record<string, string | undefined> = {
     ...process.env,
-    [AGENTS[profile.agent].homeVariable]: profileHome(profile),
-    // Codex keeps its thread index here, so every Codex profile has to open the same one.
-    CODEX_SQLITE_HOME: join(FES_HOME, "shared", "codex"),
+    // Use the agent the user already has; without one the adapters run their own copy.
+    CLAUDE_CODE_EXECUTABLE: Bun.which("claude") ?? undefined,
+    CODEX_PATH: Bun.which("codex") ?? undefined,
   };
-  // A key exported in the shell wins over the profile's own login, so every profile
-  // would silently run on (and bill) that one account.
+  // The profiles named just "claude" and "codex" are the installed agent with its own login. Its home
+  // variable stays as it is: setting it, even to the default path, makes Claude Code look for another login.
+  if (profile.name === profile.agent) return env;
+
+  env[AGENTS[profile.agent].homeVariable] = profileHome(profile);
+  // Codex keeps its thread index here, so every Codex account has to open the same one.
+  env.CODEX_SQLITE_HOME ??= AGENTS.codex.installedHome;
+  // A key exported in the shell wins over the profile's own login, so an extra account
+  // would silently run on (and bill) the first one.
   for (const key of ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "OPENAI_API_KEY", "CODEX_API_KEY"]) {
     delete env[key];
   }
   return env;
 }
 
-// The login stays private to the profile, the session files are shared between
-// profiles of the same agent. That is what keeps the session when the account changes.
+// An extra account has its own login but works on the installed agent's session files.
+// That is what keeps the session when the account changes.
 export function createProfileHome(profile: Profile) {
   mkdirSync(profileHome(profile), { recursive: true });
   for (const entry of AGENTS[profile.agent].shared) {
-    const target = join(FES_HOME, "shared", profile.agent, entry);
+    const target = join(AGENTS[profile.agent].installedHome, entry);
     const link = join(profileHome(profile), entry);
     mkdirSync(target, { recursive: true });
     if (!existsSync(link)) symlinkSync(target, link, "junction");

@@ -1,13 +1,16 @@
 // Runs the real Claude Code and Codex binaries against a fake API: the point is what each
 // account's model request contains after a switch, which a mocked agent could not show.
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), "fes-test-")));
 const cwd = realpathSync(mkdtempSync(join(tmpdir(), "fes-work-")));
-process.env.FES_HOME = root;
+// Stands in for the user's installed agents: their homes, and a PATH with the binaries.
+const installed = { CLAUDE_CONFIG_DIR: join(root, "installed-claude"), CODEX_HOME: join(root, "installed-codex") };
+const bin = join(root, "bin");
+Object.assign(process.env, { FES_HOME: root, ...installed });
 
 type ModelRequest = { key: string; body: string };
 const requests: ModelRequest[] = [];
@@ -73,7 +76,7 @@ const api = Bun.serve({
 function startFes(...args: string[]) {
   const child = Bun.spawn([process.execPath, join(import.meta.dir, "../src/main.ts"), ...args], {
     cwd,
-    env: { PATH: process.env.PATH, HOME: root, FES_HOME: root, ANTHROPIC_API_KEY: "shell-key", IS_SANDBOX: "1" },
+    env: { PATH: `${bin}:${process.env.PATH}`, HOME: root, FES_HOME: root, ...installed, OPENAI_API_KEY: "shell-key" },
     stdin: "pipe",
     stdout: "pipe",
     stderr: "inherit",
@@ -111,11 +114,20 @@ function startFes(...args: string[]) {
 beforeAll(async () => {
   const { createProfileHome } = await import("../src/agents.ts");
   const { db } = await import("../src/db.ts");
-  for (const name of ["claude-1", "claude-2", "codex-1", "codex-2"]) {
+  mkdirSync(bin);
+  symlinkSync(Bun.resolveSync(`@anthropic-ai/claude-agent-sdk-${process.platform}-${process.arch}/claude`, import.meta.dir), join(bin, "claude"));
+  symlinkSync(Bun.resolveSync("@openai/codex/bin/codex.js", import.meta.dir), join(bin, "codex"));
+
+  // "claude" and "codex" are deliberately not added: Fes has to find the installed ones itself.
+  for (const name of ["claude", "claude-2", "codex", "codex-2"]) {
     const agent = name.startsWith("claude") ? "claude" : "codex";
-    createProfileHome({ name, agent });
-    db.query("INSERT INTO profiles VALUES (?, ?)").run(name, agent);
-    const home = join(root, "profiles", name);
+    const isExtra = name !== agent;
+    if (isExtra) {
+      createProfileHome({ name, agent });
+      db.query("INSERT INTO profiles VALUES (?, ?)").run(name, agent);
+    }
+    const home = isExtra ? join(root, "profiles", name) : join(root, `installed-${agent}`);
+    mkdirSync(home, { recursive: true });
     if (agent === "claude") {
       writeFileSync(
         join(home, "settings.json"),
@@ -136,10 +148,10 @@ afterAll(() => {
 
 test("the conversation survives account and agent switches", async () => {
   let fes = startFes();
-  await fes.waitFor("claude-1 › ");
+  await fes.waitFor("claude › ");
 
-  await fes.send("the secret word is BLUE-CAT", "claude-1 › ");
-  expect(requests.at(-1)!.key).toBe("key-claude-1");
+  await fes.send("the secret word is BLUE-CAT", "claude › ");
+  expect(requests.at(-1)!.key).toBe("key-claude");
 
   // Same agent, other account: the native session goes on, nothing is handed over as text.
   await fes.send("/use claude-2", "claude-2 › ");
@@ -149,9 +161,9 @@ test("the conversation survives account and agent switches", async () => {
   expect(requests.at(-1)!.body).not.toContain("<conversation_history>");
 
   // Other agent: gets everything it has not seen.
-  await fes.send("/use codex-1", "codex-1 › ");
-  expect(await fes.send("third question", "codex-1 › ")).toContain("4 messages handed to codex-1");
-  expect(requests.at(-1)!.key).toBe("key-codex-1");
+  await fes.send("/use codex", "codex › ");
+  expect(await fes.send("third question", "codex › ")).toContain("4 messages handed to codex");
+  expect(requests.at(-1)!.key).toBe("key-codex");
   expect(requests.at(-1)!.body).toContain("BLUE-CAT");
 
   await fes.send("/use codex-2", "codex-2 › ");
@@ -160,37 +172,37 @@ test("the conversation survives account and agent switches", async () => {
   expect(requests.at(-1)!.body).toContain("third question");
 
   // Back to Claude: only the four messages written while it was away.
-  await fes.send("/use claude-1", "claude-1 › ");
-  expect(await fes.send("fifth question", "claude-1 › ")).toContain("4 messages handed to claude-1");
+  await fes.send("/use claude", "claude › ");
+  expect(await fes.send("fifth question", "claude › ")).toContain("4 messages handed to claude");
   expect(requests.at(-1)!.body).toContain("fourth question");
   await fes.exit();
 
   // After a restart the conversation is still there.
   fes = startFes("--continue");
-  expect(await fes.waitFor("claude-1 › ")).toContain("BLUE-CAT");
-  expect(await fes.send("sixth question", "claude-1 › ")).not.toContain("handed to");
+  expect(await fes.waitFor("claude › ")).toContain("BLUE-CAT");
+  expect(await fes.send("sixth question", "claude › ")).not.toContain("handed to");
   expect(requests.at(-1)!.body).toContain("fifth question");
   await fes.exit();
 }, 120_000);
 
 test("a tool runs only after permission and the next agent hears about it", async () => {
   const fes = startFes();
-  await fes.waitFor("claude-1 › ");
+  await fes.waitFor("claude › ");
   await fes.send("CREATE-FILE please", "Choose: ");
   expect(existsSync(join(cwd, "note.txt"))).toBe(false);
-  await fes.send("1", "claude-1 › ");
+  await fes.send("1", "claude › ");
   expect(existsSync(join(cwd, "note.txt"))).toBe(true);
 
-  await fes.send("/use codex-1", "codex-1 › ");
-  await fes.send("what happened?", "codex-1 › ");
+  await fes.send("/use codex", "codex › ");
+  await fes.send("what happened?", "codex › ");
   expect(requests.at(-1)!.body).toContain("note.txt");
   await fes.exit();
 }, 60_000);
 
 test("codex continues from the visible history when it cannot read the other account's session", async () => {
   const fes = startFes();
-  await fes.send("/use codex-1", "codex-1 › ");
-  await fes.send("the secret word is RED-DOG", "codex-1 › ");
+  await fes.send("/use codex", "codex › ");
+  await fes.send("the secret word is RED-DOG", "codex › ");
   await fes.send("/use codex-2", "codex-2 › ");
 
   rejectEncryptedFor = "key-codex-2";

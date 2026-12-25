@@ -9,15 +9,22 @@ import { withHistory } from "./handoff.ts";
 
 const USAGE = `fes                       start a new conversation in this folder
 fes --continue            continue the last conversation in this folder
-fes profile add <name>    add a profile and log in, e.g. claude-1 or codex-2
+fes profile add <name>    log in to an extra account, e.g. claude-2 or codex-2
 fes profile list          list profiles`;
 
 const CHAT_HELP = `/use <profile>   continue this conversation with another account or agent
 /profiles        list profiles
 /exit            leave (Ctrl+C stops a running reply)`;
 
+const NO_PROFILES = "Claude Code and Codex are not installed. Install one, or log in with: fes profile add claude-1";
+
 const dim = (text: string) => `\x1b[2m${text}\x1b[0m`;
 const red = (text: string) => `\x1b[31m${text}\x1b[0m`;
+
+// The installed agents work without any setup; "fes profile add" is only for more accounts.
+for (const agent of ["claude", "codex"]) {
+  if (Bun.which(agent)) db.query("INSERT OR IGNORE INTO profiles (name, agent) VALUES (?, ?)").run(agent, agent);
+}
 
 const listProfiles = () => db.query<Profile, []>("SELECT * FROM profiles ORDER BY name").all();
 const args = process.argv.slice(2);
@@ -26,7 +33,7 @@ if (args[0] === "profile" && args[1] === "add") {
   const name = args[2] ?? "";
   const agent = name.match(/^(claude|codex)-[a-z0-9-]+$/)?.[1] as Profile["agent"] | undefined;
   if (!agent) {
-    console.error("Profile names start with the agent: claude-1, claude-work, codex-1");
+    console.error("Extra accounts are named after the agent: claude-2, claude-work, codex-2");
     process.exit(1);
   }
 
@@ -43,7 +50,7 @@ if (args[0] === "profile" && args[1] === "add") {
 }
 
 if (args[0] === "profile" && args[1] === "list") {
-  console.log(listProfiles().map((profile) => profile.name).join("\n") || "No profiles yet: fes profile add claude-1");
+  console.log(listProfiles().map((profile) => profile.name).join("\n") || NO_PROFILES);
   process.exit(0);
 }
 
@@ -54,7 +61,7 @@ if (args.length > 0 && args[0] !== "--continue") {
 
 const profiles = listProfiles();
 if (!profiles[0]) {
-  console.error("No profiles yet. Add one first: fes profile add claude-1");
+  console.error(NO_PROFILES);
   process.exit(1);
 }
 
