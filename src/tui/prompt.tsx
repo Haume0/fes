@@ -1,5 +1,5 @@
 import type { PasteEvent, TextareaRenderable } from "@opentui/core";
-import { flushSync, useKeyboard } from "@opentui/react";
+import { flushSync, useKeyboard, useRenderer } from "@opentui/react";
 import { basename } from "node:path";
 import { useEffect, useRef, useState } from "react";
 import type { ReactNode, RefObject } from "react";
@@ -61,6 +61,7 @@ export function Prompt({
   onReview: () => void;
   children: ReactNode;
 }) {
+  const renderer = useRenderer();
   const { color } = useTheme();
   const { cwd } = chat.conversation;
   const isWorking = state.turnStartedAt !== undefined;
@@ -159,7 +160,7 @@ export function Prompt({
       input.current!.setText("");
       return flushSync(() => setShowHelp(!showHelp));
     }
-    // Keys pressed quickly arrive together, and the next one has to see the menu this one opened.
+    // Drawn at once, because the next key has to see the menu this one opened.
     flushSync(() => {
       setDraft(text);
       setBeforeCursor(input.current!.getTextRange(0, cursorOffset));
@@ -176,6 +177,14 @@ export function Prompt({
 
   useKeyboard((key) => {
     if (!isActive) return;
+    // Keys pressed quickly arrive together, and the text field reports its change only after the last of them.
+    // An enter would then miss the menu and send "/mod" to the agent, so the menu is opened first and gets the key again.
+    if (input.current!.plainText !== draft) {
+      handleChange();
+      key.stopPropagation();
+      renderer.keyInput.processParsedKey(key);
+      return;
+    }
     if (key.name === "escape") {
       if (menu.length > 0) setDismissedAt(draft);
       else if (showHelp) setShowHelp(false);

@@ -292,6 +292,12 @@ test("the input behaves like Claude Code's", async () => {
   mockInput.pressCtrlC();
   await fes.waitFor("→ /mode", true);
 
+  // Letters and enter in one piece, as a terminal sends them when the typing is faster than the drawing.
+  fes.tui.renderer.stdin.emit("data", Buffer.from("/dif\r"));
+  await fes.waitFor("esc to go back");
+  mockInput.pressEscape();
+  await fes.waitFor("esc to go back", true);
+
   await mockInput.typeText("?");
   await fes.waitFor("shift+tab");
   await fes.waitFor("earlier messages");
