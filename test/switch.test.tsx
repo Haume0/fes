@@ -445,6 +445,55 @@ test("a reply is saved while it is still being written, and a notice does not sp
   expect(saved()[1]).not.toStartWith("The first");
 }, 60_000);
 
+test("a conversation can be deleted, also the open one", async () => {
+  const { db } = await import("../src/db.ts");
+  const addImage = () => db.query<{ id: number }, []>("INSERT INTO images (mime_type, data) VALUES ('image/png', x'00') RETURNING id").get()!.id;
+  const count = (sql: string, ...values: (string | number)[]) => db.query<{ n: number }, (string | number)[]>(`SELECT COUNT(*) AS n FROM ${sql}`).get(...values)!.n;
+  const [onlyHere, alsoElsewhere] = [addImage(), addImage()];
+
+  const fes = await startFes();
+  await fes.ask("DELETE-OLD question");
+  const { conversation_id: old } = db.query<{ conversation_id: number }, []>("SELECT conversation_id FROM messages WHERE text = 'DELETE-OLD question'").get()!;
+  db.query("INSERT INTO messages (conversation_id, author, text) VALUES (?, 'user', ?)").run(old, `[Image #${onlyHere}] [Image #${alsoElsewhere}]`);
+  await fes.type("/clear");
+  await fes.waitFor("Opening", true);
+  await fes.ask("DELETE-OPEN question");
+  db.query("UPDATE messages SET text = text || ? WHERE text = 'DELETE-OPEN question'").run(` [Image #${alsoElsewhere}]`);
+
+  // The key only asks, also when it is held, and moving away takes it back.
+  await fes.type("/resume");
+  await fes.waitFor("ctrl+d to delete");
+  for (let i = 0; i < 5; i++) fes.tui.mockInput.pressKey("d", { ctrl: true });
+  await fes.waitFor("Press enter to delete");
+  fes.tui.mockInput.pressArrow("down");
+  await fes.waitFor("Press enter to delete", true);
+  expect(count("messages WHERE conversation_id = ?", old)).toBeGreaterThan(0);
+
+  fes.tui.mockInput.pressKey("d", { ctrl: true });
+  fes.tui.mockInput.pressEnter();
+  await fes.waitFor("DELETE-OLD", true);
+  expect(count("messages WHERE conversation_id = ?", old)).toBe(0);
+  expect(count("agent_sessions WHERE conversation_id = ?", old)).toBe(0);
+  expect(count("images WHERE id = ?", onlyHere)).toBe(0);
+  expect(count("images WHERE id = ?", alsoElsewhere)).toBe(1);
+  expect(fes.tui.captureCharFrame()).toContain("DELETE-OPEN");
+
+  // Fes goes on with a new conversation, and nothing of the deleted one is written again.
+  fes.tui.mockInput.pressEscape();
+  await fes.waitFor("ctrl+d to delete", true);
+  await fes.type("/resume");
+  await fes.waitFor("ctrl+d to delete");
+  fes.tui.mockInput.pressKey("d", { ctrl: true });
+  fes.tui.mockInput.pressEnter();
+  await fes.waitFor("DELETE-OPEN", true);
+  fes.tui.mockInput.pressEscape();
+  await fes.waitFor("Opening", true);
+  await fes.ask("a fresh start");
+  expect(requests.at(-1)!.body).not.toContain("DELETE-OPEN");
+  await fes.exit();
+  expect(count("messages WHERE text LIKE 'DELETE-%'")).toBe(0);
+}, 60_000);
+
 test("codex asks the user and not its automatic reviewer in read-only mode", async () => {
   // Codex starts like this by itself on Windows without its sandbox; elsewhere it takes these two settings.
   const config = join(homes.codex, "config.toml");

@@ -19,7 +19,7 @@ const FES_COMMANDS = [
   { name: "effort", description: "Choose how long the model thinks" },
   { name: "permissions", description: "Choose what the agent may do without asking" },
   { name: "diff", description: "Review the changes that are not committed" },
-  { name: "resume", alias: "continue", description: "Open an earlier conversation in this folder" },
+  { name: "resume", alias: "continue", description: "Open or delete an earlier conversation in this folder" },
   { name: "clear", alias: "new", description: "Start a new conversation" },
   { name: "help", description: "Show the shortcuts" },
   { name: "exit", alias: "quit", description: "Leave Fes" },

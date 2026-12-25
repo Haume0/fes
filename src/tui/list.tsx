@@ -12,6 +12,7 @@ export function List({
   onPick,
   onToggle,
   onComplete,
+  onDelete,
 }: {
   items: ListItem[];
   maxRows?: number;
@@ -19,6 +20,7 @@ export function List({
   onPick: (index: number) => void;
   onToggle?: (index: number) => void;
   onComplete?: (index: number) => void;
+  onDelete?: (index: number) => void;
 }) {
   const { color } = useTheme();
   const [selected, setSelected] = useState(() => Math.max(0, items.findIndex((item) => item.isCurrent)));
@@ -26,17 +28,23 @@ export function List({
   const index = Math.min(selected, Math.max(0, items.length - 1));
   useEffect(() => setSelected(index), [index]);
 
+  const [isDeleting, setIsDeleting] = useState(false);
+
   useKeyboard((key) => {
     if (items.length === 0) return;
+    // Confirmed with another key, because holding ctrl+d repeats it and would delete one row after the other.
+    const asksToDelete = key.ctrl && key.name === "d" && onDelete !== undefined;
+    flushSync(() => setIsDeleting(asksToDelete));
     // Keys pressed quickly arrive together. Without the flush an enter right after an arrow
     // would pick the old row, which in a permission request means approving what was refused.
-    if (key.name === "up") flushSync(() => setSelected((index - 1 + items.length) % items.length));
+    if (isDeleting && key.name === "return") onDelete!(index);
+    else if (key.name === "up") flushSync(() => setSelected((index - 1 + items.length) % items.length));
     else if (key.name === "down") flushSync(() => setSelected((index + 1) % items.length));
     else if (isNumbered && items[Number(key.name) - 1]) (onToggle ?? onPick)(Number(key.name) - 1);
     else if (key.name === "space" && onToggle) onToggle(index);
     else if (key.name === "tab" && onComplete) onComplete(index);
     else if (key.name === "return" && !key.shift && !key.meta) onPick(index);
-    else return;
+    else if (!asksToDelete) return;
     key.preventDefault();
   });
 
@@ -70,8 +78,8 @@ export function List({
               {item.name}
             </text>
             {item.description && (
-              <text flexShrink={1} fg={color.faint} wrapMode="none" truncate>
-                {item.description.replaceAll("\n", " ")}
+              <text flexShrink={1} fg={isSelected && isDeleting ? color.accent : color.faint} wrapMode="none" truncate>
+                {isSelected && isDeleting ? "Press enter to delete" : item.description.replaceAll("\n", " ")}
               </text>
             )}
           </box>

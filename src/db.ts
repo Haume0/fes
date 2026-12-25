@@ -96,6 +96,21 @@ export const listPrompts = (cwd: string) =>
 export const createConversation = (cwd: string, profile: string) =>
   db.query<Conversation, [string, string]>("INSERT INTO conversations (cwd, profile) VALUES (?, ?) RETURNING *").get(cwd, profile)!;
 
+// The empty row stays, and drops out of the list like any conversation without a message: SQLite would give its id to
+// the next conversation, and another window that still has this one open would write into that.
+export const deleteConversation = db.transaction((id: number) => {
+  // A recalled message brings its image into another conversation, which still needs it.
+  db.query(
+    `WITH deleted AS MATERIALIZED (SELECT text FROM messages WHERE conversation_id = ?1 AND text LIKE '%[Image #%'),
+          kept AS MATERIALIZED (SELECT text FROM messages WHERE conversation_id != ?1 AND text LIKE '%[Image #%')
+     DELETE FROM images
+     WHERE EXISTS (SELECT 1 FROM deleted WHERE instr(text, '[Image #' || images.id || ']'))
+       AND NOT EXISTS (SELECT 1 FROM kept WHERE instr(text, '[Image #' || images.id || ']'))`,
+  ).run(id);
+  db.query("DELETE FROM agent_sessions WHERE conversation_id = ?").run(id);
+  db.query("DELETE FROM messages WHERE conversation_id = ?").run(id);
+});
+
 // An agent that was uninstalled keeps its row for the old conversations but cannot be chosen.
 export const listProfiles = () =>
   db

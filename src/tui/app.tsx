@@ -6,7 +6,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { Account } from "../agents.ts";
 import { Chat } from "../chat.ts";
 import type { ChatState } from "../chat.ts";
-import { addProfile, createConversation, listProfiles, listRecentConversations } from "../db.ts";
+import { addProfile, createConversation, deleteConversation, listProfiles, listRecentConversations } from "../db.ts";
 import type { Conversation } from "../db.ts";
 import { Header } from "./header.tsx";
 import { Home, timeAgo } from "./home.tsx";
@@ -24,7 +24,7 @@ import { TranscriptPart } from "./transcript.tsx";
 const SETTING_COMMANDS = { model: "model", effort: "thought_level", permissions: "mode" };
 
 type PickerKind = "use" | "account" | "resume" | keyof typeof SETTING_COMMANDS;
-type PickerItem = ListItem & { pick: () => void };
+type PickerItem = ListItem & { pick: () => void; remove?: () => void };
 
 const choicesOf = (option: SessionConfigOption | undefined): SessionConfigSelectOption[] =>
   option?.type === "select" ? option.options.flatMap((entry) => ("options" in entry ? entry.options : [entry])) : [];
@@ -254,6 +254,15 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
         description: `${timeAgo(conversation.updated_at)} · ${conversation.profile}`,
         isCurrent: conversation.id === chat.conversation.id,
         pick: () => openConversation(conversation),
+        remove: () => {
+          const isOpen = conversation.id === chat.conversation.id;
+          // The rest of the reply would be saved after the delete.
+          if (isOpen && isWorking) return chat.notice("Stop the reply with esc before deleting this conversation.");
+          deleteConversation(conversation.id);
+          if (isOpen) openConversation(createConversation(cwd, state.profile.name));
+          // A new object draws the list again without the deleted row.
+          setPicker({ ...picker! });
+        },
       }));
     }
     const option = settingOf(state.options, SETTING_COMMANDS[kind]);
@@ -294,7 +303,7 @@ function Picker({
         </text>
         <input focused flexGrow={1} textColor={color.text} cursorColor={color.text} value={initialFilter} placeholder="type to filter" placeholderColor={color.faint} onInput={setFilter} />
         <text flexShrink={0} fg={color.faint}>
-          esc
+          {items[0]?.remove ? "ctrl+d to delete · esc" : "esc"}
         </text>
       </box>
       {items.length === 0 ? (
@@ -308,6 +317,7 @@ function Picker({
             // Reopening what is already open would run two agents on the same session.
             if (!visible[index]!.isCurrent) visible[index]!.pick();
           }}
+          onDelete={items[0]?.remove && ((index) => visible[index]!.remove!())}
         />
       )}
     </box>
