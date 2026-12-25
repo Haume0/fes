@@ -1,0 +1,225 @@
+import type { TextareaRenderable } from "@opentui/core";
+import { flushSync, useKeyboard } from "@opentui/react";
+import { basename } from "node:path";
+import { useEffect, useRef, useState } from "react";
+import type { ReactNode, RefObject } from "react";
+import type { Chat, ChatState } from "../chat.ts";
+import { listPrompts } from "../db.ts";
+import type { Profile } from "../db.ts";
+import { listFiles } from "../files.ts";
+import { List } from "./list.tsx";
+import type { ListItem } from "./list.tsx";
+import { color } from "./theme.ts";
+
+const FES_COMMANDS = [
+  { name: "use", description: "Continue with another agent or account" },
+  { name: "model", description: "Choose the model" },
+  { name: "effort", description: "Choose how long the model thinks" },
+  { name: "permissions", description: "Choose what the agent may do without asking" },
+  { name: "resume", alias: "continue", description: "Open an earlier conversation in this folder" },
+  { name: "clear", alias: "new", description: "Start a new conversation" },
+  { name: "help", description: "Show the shortcuts" },
+  { name: "exit", alias: "quit", description: "Leave Fes" },
+];
+
+const SHORTCUTS = [
+  ["/", "commands"],
+  ["@", "file paths"],
+  ["↑", "earlier messages"],
+  ["tab", "choose the agent"],
+  ["shift+tab", "change the mode"],
+  ["ctrl+o", "show diffs and output"],
+  ["shift+enter, ctrl+j", "new line"],
+  ["esc", "stop the reply"],
+  ["ctrl+c twice", "leave"],
+];
+
+type MenuItem = ListItem & { pick: () => void; complete: () => void };
+
+export function Prompt({
+  chat,
+  state,
+  profiles,
+  input,
+  isActive,
+  onSubmit,
+  children,
+}: {
+  chat: Chat;
+  state: ChatState;
+  profiles: Profile[];
+  input: RefObject<TextareaRenderable | null>;
+  isActive: boolean;
+  onSubmit: (text: string) => void;
+  children: ReactNode;
+}) {
+  const { cwd } = chat.conversation;
+  const isWorking = state.turnStartedAt !== undefined;
+  const [draft, setDraft] = useState("");
+  const [beforeCursor, setBeforeCursor] = useState("");
+  const [dismissedAt, setDismissedAt] = useState("");
+  const [showHelp, setShowHelp] = useState(false);
+  const [files, setFiles] = useState<string[]>([]);
+  const recalled = useRef<{ prompts: string[]; index: number; draft: string }>(undefined);
+
+  const command = draft.match(/^\/(\S*)$/)?.[1]?.toLowerCase();
+  const mention = beforeCursor.match(/(?:^|\s)@(\S*)$/)?.[1]?.toLowerCase();
+  const isMentioning = mention !== undefined;
+  useEffect(() => {
+    if (isMentioning) void listFiles(cwd).then(setFiles);
+  }, [isMentioning, cwd]);
+
+  const menu = !isActive || (draft && draft === dismissedAt) ? [] : command !== undefined ? commandMenu(command) : isMentioning ? fileMenu(mention) : [];
+  const pendingCommand = state.commands.find(({ name, input }) => input && draft === `/${name} `);
+
+  function commandMenu(filter: string): MenuItem[] {
+    const known = [...FES_COMMANDS, ...state.commands.filter(({ name }) => !FES_COMMANDS.some((command) => command.name === name))];
+    const rank = ({ name, alias }: { name: string; alias?: string }) =>
+      name === filter ? 0 : name.startsWith(filter) ? 1 : alias?.startsWith(filter) ? 2 : name.includes(filter) ? 3 : 4;
+    return known
+      .filter((command) => rank(command) < 4)
+      .sort((a, b) => rank(a) - rank(b))
+      .map((command) => ({
+        name: `/${command.name}${rank(command) === 2 && "alias" in command ? ` (${command.alias})` : ""}`,
+        description: command.description,
+        pick: () => submit(`/${command.name}`),
+        complete: () => setInput(`/${command.name} `),
+      }));
+  }
+
+  function fileMenu(filter: string): MenuItem[] {
+    const rank = (file: string) => {
+      const name = basename(file).toLowerCase();
+      return name.startsWith(filter) ? 0 : name.includes(filter) ? 1 : file.toLowerCase().includes(filter) ? 2 : 3;
+    };
+    return files
+      .map((file) => ({ file, rank: rank(file) }))
+      .filter(({ rank }) => rank < 3)
+      .sort((a, b) => a.rank - b.rank || a.file.length - b.file.length)
+      .slice(0, 50)
+      .map(({ file }) => {
+        const insert = () => {
+          for (const _ of filter) input.current!.deleteCharBackward();
+          input.current!.insertText(`${file} `);
+        };
+        return { name: file, pick: insert, complete: insert };
+      });
+  }
+
+  function setInput(text: string) {
+    input.current!.setText(text);
+    input.current!.cursorOffset = Bun.stringWidth(text) + text.split("\n").length - 1;
+  }
+
+  function submit(text: string) {
+    if (!text.trim()) return;
+    recalled.current = undefined;
+    setInput("");
+    if (text.trim() === "/help") return setShowHelp(true);
+    onSubmit(text.trim());
+  }
+
+  function handleChange() {
+    const { plainText: text, cursorOffset } = input.current!;
+    if (text === "?" && draft === "") {
+      input.current!.setText("");
+      return flushSync(() => setShowHelp(!showHelp));
+    }
+    // Keys pressed quickly arrive together, and the next one has to see the menu this one opened.
+    flushSync(() => {
+      setDraft(text);
+      setBeforeCursor(input.current!.getTextRange(0, cursorOffset));
+      if (text) setShowHelp(false);
+    });
+    if (text) chat.openChosen();
+  }
+
+  function recall(text: string) {
+    // An earlier message can start with a slash, and its menu would take over the arrow keys.
+    setDismissedAt(text);
+    setInput(text);
+  }
+
+  useKeyboard((key) => {
+    if (!isActive) return;
+    if (key.name === "escape") {
+      if (menu.length > 0) setDismissedAt(draft);
+      else if (showHelp) setShowHelp(false);
+      else if (isWorking) chat.stop();
+      return;
+    }
+    if (menu.length > 0) return;
+
+    if (key.name === "tab" && !key.shift) {
+      key.preventDefault();
+      const index = profiles.findIndex(({ name }) => name === state.profile.name);
+      return chat.use(profiles[(index + 1) % profiles.length]!);
+    }
+    const { row } = input.current!.logicalCursor;
+    if (key.name === "up" && row === 0 && input.current!.visualCursor.visualRow === 0) {
+      key.preventDefault();
+      if (state.queue.length > 0 && !draft) return setInput(chat.takeQueue());
+      const history = recalled.current ?? { prompts: listPrompts(cwd), index: -1, draft };
+      if (history.index + 1 === history.prompts.length) return;
+      history.index++;
+      recalled.current = history;
+      recall(history.prompts[history.index]!);
+    }
+    if (key.name === "down" && recalled.current && row === input.current!.lineCount - 1) {
+      key.preventDefault();
+      const { prompts, draft } = recalled.current;
+      const index = --recalled.current.index;
+      if (index < 0) recalled.current = undefined;
+      recall(prompts[index] ?? draft);
+    }
+  });
+
+  return (
+    // Hidden and not removed while something else is open, so that a half-written message stays.
+    <box flexDirection="column" flexShrink={0}>
+      <box visible={isActive} border borderColor={color.muted} paddingX={1} flexDirection="row" flexShrink={0}>
+        <text width={2} flexShrink={0} fg={color.accent}>
+          →
+        </text>
+        <textarea
+          ref={input}
+          focused={isActive}
+          flexGrow={1}
+          minHeight={1}
+          maxHeight={8}
+          placeholder={isWorking ? "Add a follow-up" : state.parts.length > 0 ? "Reply" : "What are we doing?"}
+          placeholderColor={color.faint}
+          textColor={color.text}
+          keyBindings={[
+            { name: "return", action: "submit" },
+            { name: "return", shift: true, action: "newline" },
+            { name: "return", meta: true, action: "newline" },
+            { name: "j", ctrl: true, action: "newline" },
+          ]}
+          onContentChange={handleChange}
+          onSubmit={() => submit(input.current!.plainText)}
+        />
+      </box>
+      {menu.length > 0 ? (
+        <box paddingBottom={1} flexShrink={0}>
+          <List key={command ?? mention} maxRows={8} items={menu} onPick={(index) => menu[index]!.pick()} onComplete={(index) => menu[index]!.complete()} />
+        </box>
+      ) : pendingCommand ? (
+        <text fg={color.faint} height={2} wrapMode="none" truncate>
+          /{pendingCommand.name} {pendingCommand.input!.hint}
+        </text>
+      ) : showHelp ? (
+        <box flexDirection="column" paddingBottom={1} flexShrink={0}>
+          {SHORTCUTS.map(([keys, action]) => (
+            <text key={keys} fg={color.faint}>
+              <span fg={color.muted}>{keys!.padEnd(21)}</span>
+              {action}
+            </text>
+          ))}
+        </box>
+      ) : (
+        children
+      )}
+    </box>
+  );
+}

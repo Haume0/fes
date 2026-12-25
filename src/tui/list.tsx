@@ -8,13 +8,17 @@ export type ListItem = { name: string; description?: string; isCurrent?: boolean
 export function List({
   items,
   maxRows = 10,
+  isNumbered,
   onPick,
   onToggle,
+  onComplete,
 }: {
   items: ListItem[];
   maxRows?: number;
+  isNumbered?: boolean;
   onPick: (index: number) => void;
   onToggle?: (index: number) => void;
+  onComplete?: (index: number) => void;
 }) {
   const [selected, setSelected] = useState(() => Math.max(0, items.findIndex((item) => item.isCurrent)));
   // Typing in a filter shortens the list under the selection.
@@ -27,7 +31,9 @@ export function List({
     // would pick the old row, which in a permission request means approving what was refused.
     if (key.name === "up") flushSync(() => setSelected((index - 1 + items.length) % items.length));
     else if (key.name === "down") flushSync(() => setSelected((index + 1) % items.length));
+    else if (isNumbered && items[Number(key.name) - 1]) (onToggle ?? onPick)(Number(key.name) - 1);
     else if (key.name === "space" && onToggle) onToggle(index);
+    else if (key.name === "tab" && onComplete) onComplete(index);
     else if (key.name === "return" && !key.shift && !key.meta) onPick(index);
     else return;
     key.preventDefault();
@@ -35,7 +41,7 @@ export function List({
 
   const first = Math.max(0, Math.min(index - Math.floor(maxRows / 2), items.length - maxRows));
   const hasMark = items.some((item) => item.isCurrent || item.isChecked !== undefined);
-  const nameWidth = Math.min(36, Math.max(...items.map((item) => item.name.length)) + 2);
+  const nameWidth = Math.min(36, Math.max(...items.map((item) => item.name.length)) + (isNumbered ? 5 : 2));
 
   return (
     <box flexDirection="column" flexShrink={0}>
@@ -59,6 +65,7 @@ export function List({
               wrapMode="none"
               truncate
             >
+              {isNumbered && `${first + row + 1}. `}
               {item.name}
             </text>
             {item.description && (

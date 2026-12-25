@@ -18,17 +18,23 @@ Fes uses the installed agents with their own login and settings. `fes --continue
 
 | Key or command | |
 |---|---|
-| `tab`, `shift+tab` or `/use` | continue with another agent or account |
-| `/model`, `/effort`, `/mode` | the agent's own settings |
-| `/resume`, `/new` | open an earlier conversation, start a new one |
-| `ctrl+r` | show diffs and command output |
+| `/` | commands, both those of Fes and the agent's own |
+| `@` | file paths |
+| `↑` | earlier messages in this folder, or the queued one to edit it |
+| `tab` | choose the next agent or account; it opens when you start typing |
+| `/use codex` | go straight to one, or click its name |
+| `/model`, `/effort`, `/permissions` | the agent's own settings; `/model fable` picks directly |
+| `shift+tab` | change the mode, without the ones that never ask |
+| `/resume`, `/clear` | open an earlier conversation, start a new one |
+| `ctrl+o` | show diffs and command output |
 | `esc` | stop the reply |
 | `shift+enter`, `alt+enter` or `ctrl+j` | new line |
-| `ctrl+c` | stop, clear the input, then leave |
+| `ctrl+c` | stop or clear the input; twice to leave |
+| `?` | show the shortcuts |
 
-A message sent while the agent works is delivered when it finishes. The agent's own slash commands work too.
+A message sent while the agent works is delivered when it finishes.
 
-An agent that joins later gets the messages it has not seen as text. That includes which tools ran, but not their full output.
+An agent that joins later gets the messages it has not seen as text. That includes which tools ran, but not their full output. A command sent right after a switch goes without them; they follow with the next message.
 
 ## More accounts
 

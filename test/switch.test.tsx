@@ -104,7 +104,7 @@ async function startFes(options: { continue?: boolean; profile?: string } = {}) 
   const { Chat } = await import("../src/chat.ts");
   const { App } = await import("../src/tui/app.tsx");
   const conversation = options.continue ? listRecentConversations(cwd)[0]! : createConversation(cwd, options.profile ?? "claude");
-  const tui = await testRender(<App initial={new Chat(conversation)} onExit={(chat) => chat.close()} />, { width: 100, height: 40, kittyKeyboard: true });
+  const tui = await testRender(<App initial={new Chat(conversation)} onExit={(chat) => chat.close()} />, { width: 100, height: 40, kittyKeyboard: true, exitOnCtrlC: false, autoFocus: false });
 
   // The app updates on its own while an agent answers, which React reports as a mistake in test mode.
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false;
@@ -131,14 +131,13 @@ async function startFes(options: { continue?: boolean; profile?: string } = {}) 
     return waitFor("Working", true);
   };
   const use = async (name: string) => {
-    await type("/use");
-    await waitFor("type to filter");
-    await type(name);
+    await type(`/use ${name}`);
     await waitFor(`Opening ${name}`);
     return waitFor("Opening", true);
   };
 
   closeOpenChat = async () => {
+    tui.mockInput.pressCtrlC();
     tui.mockInput.pressCtrlC();
     await Bun.sleep(1500);
     tui.renderer.destroy();
@@ -222,16 +221,87 @@ test("the conversation survives account and agent switches", async () => {
   expect(requests.at(-1)!.body.split("fourth question")).toHaveLength(2);
 }, 60_000);
 
-test("a message waits for the agent that was chosen last", async () => {
+test("moving past an agent does not open it, and a message waits for the last one", async () => {
   const fes = await startFes();
-  const count = requests.length;
+  const claude2Log = join(root, "logs/claude-2.log");
+  rmSync(claude2Log, { force: true });
+  let count = requests.length;
   fes.tui.mockInput.pressTab();
-  // Long enough for claude-2 to start opening.
-  await Bun.sleep(600);
+  await fes.waitFor("opens when you type");
+  await Bun.sleep(500);
   fes.tui.mockInput.pressTab();
   await fes.type("who are you?");
   await fes.waitFor(`reply ${count + 1}`);
+  await fes.waitFor("Working", true);
   expect(requests.slice(count).map(({ key }) => key)).toEqual(["key-codex"]);
+  expect(existsSync(claude2Log)).toBe(false);
+
+  // Typing opens codex-2; changing to opencode or claude before it is ready must not lose or misdirect the message.
+  count = requests.length;
+  fes.tui.mockInput.pressTab();
+  await fes.tui.mockInput.typeText("and ");
+  await Bun.sleep(150);
+  fes.tui.mockInput.pressTab();
+  if (hasOpenCode) fes.tui.mockInput.pressTab();
+  await fes.type("you?");
+  await fes.waitFor(`reply ${count + 1}`);
+  expect(requests.slice(count).map(({ key }) => key)).toEqual(["key-claude"]);
+  expect(requests.at(-1)!.body).toContain("and you?");
+}, 60_000);
+
+test("the input behaves like Claude Code's", async () => {
+  mkdirSync(join(cwd, "src"), { recursive: true });
+  writeFileSync(join(cwd, "src/hello.ts"), "export const marker = 'FILE-CONTENT';\n");
+  const fes = await startFes();
+  await fes.ask("first message");
+  await fes.ask("second message");
+  const { mockInput, mockMouse } = fes.tui;
+
+  await mockInput.typeText("/mode");
+  await fes.waitFor("→ /model");
+  mockInput.pressEscape();
+  await fes.waitFor("→ /model", true);
+  mockInput.pressCtrlC();
+  await fes.waitFor("→ /mode", true);
+
+  await mockInput.typeText("?");
+  await fes.waitFor("shift+tab");
+  await fes.waitFor("earlier messages");
+  await mockInput.typeText("draft");
+  await fes.waitFor("earlier messages", true);
+
+  mockInput.pressArrow("up");
+  await fes.waitFor("│ → second message");
+  mockInput.pressArrow("up");
+  await fes.waitFor("│ → first message");
+  mockInput.pressArrow("down");
+  mockInput.pressArrow("down");
+  await fes.waitFor("│ → draft");
+  mockInput.pressCtrlC();
+
+  // A click on the conversation leaves the input ready to type in.
+  await mockMouse.click(10, 3);
+  await mockInput.typeText("look at @hel");
+  await fes.waitFor("→ src/hello.ts");
+  mockInput.pressTab();
+  await fes.waitFor("│ → look at @src/hello.ts");
+  await fes.ask("please");
+  expect(requests.at(-1)!.body).toContain("FILE-CONTENT");
+}, 60_000);
+
+test("a command right after a switch reaches the agent as a command", async () => {
+  const fes = await startFes();
+  await fes.ask("the secret word is GRAY-OWL");
+  await fes.use("codex");
+  const count = requests.length;
+  await fes.type("/status ");
+  await fes.waitFor("Working", true);
+  expect(requests).toHaveLength(count);
+  expect(fes.tui.captureCharFrame()).not.toContain("caught up");
+
+  // What the command could not carry comes with the next message.
+  await fes.ask("which word?");
+  expect(requests.at(-1)!.body).toContain("GRAY-OWL");
 }, 60_000);
 
 test.skipIf(!hasOpenCode)("opencode joins the same conversation", async () => {
@@ -256,7 +326,7 @@ test("an edit waits for permission and the next agent hears about it", async () 
   fes.tui.mockInput.pressEnter();
   await Bun.sleep(600);
   await fes.waitFor("Allow this?");
-  fes.tui.mockInput.pressEnter();
+  fes.tui.mockInput.pressKey("1");
   await fes.waitFor("1 file edited");
   expect(existsSync(join(cwd, "note.txt"))).toBe(true);
   await fes.waitFor("Working", true);
@@ -269,7 +339,8 @@ test("an edit waits for permission and the next agent hears about it", async () 
 test("claude can ask the user a question", async () => {
   const fes = await startFes();
   await fes.type("ASK-ME something");
-  await fes.waitFor("Which color?");
+  // The question also shows up as a tool line, a moment before it can be answered.
+  await fes.waitFor("Type your own answer");
   fes.tui.mockInput.pressArrow("down");
   fes.tui.mockInput.pressEnter();
   await fes.waitFor("Waiting for you", true);

@@ -1,30 +1,22 @@
 import type { SessionConfigOption, SessionConfigSelectOption } from "@agentclientprotocol/sdk";
 import type { ScrollBoxRenderable, TextareaRenderable } from "@opentui/core";
-import { flushSync, useKeyboard, useRenderer, useSelectionHandler, useTerminalDimensions } from "@opentui/react";
+import { useKeyboard, useRenderer, useSelectionHandler, useTerminalDimensions } from "@opentui/react";
 import { homedir } from "node:os";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Chat } from "../chat.ts";
 import type { ChatState } from "../chat.ts";
 import { createConversation, listProfiles, listRecentConversations } from "../db.ts";
-import type { Conversation } from "../db.ts";
+import type { Conversation, Profile } from "../db.ts";
 import { Home, timeAgo } from "./home.tsx";
 import { List } from "./list.tsx";
 import type { ListItem } from "./list.tsx";
+import { Prompt } from "./prompt.tsx";
 import { Permission, Question } from "./requests.tsx";
 import { color } from "./theme.ts";
 import { TranscriptPart } from "./transcript.tsx";
 
-const FES_COMMANDS = [
-  { name: "use", description: "continue with another agent or account" },
-  { name: "model", description: "choose the model" },
-  { name: "effort", description: "choose how long the model thinks" },
-  { name: "mode", description: "choose what the agent may do without asking" },
-  { name: "resume", description: "open an earlier conversation in this folder" },
-  { name: "new", description: "start a new conversation" },
-  { name: "exit", description: "leave Fes" },
-];
 // Fes commands that open a setting of the agent, by the category ACP gives it.
-const SETTING_COMMANDS = { model: "model", effort: "thought_level", mode: "mode" };
+const SETTING_COMMANDS = { model: "model", effort: "thought_level", permissions: "mode" };
 
 type PickerKind = "use" | "resume" | keyof typeof SETTING_COMMANDS;
 type PickerItem = ListItem & { pick: () => void };
@@ -46,8 +38,8 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
   const [chat, setChat] = useState(initial);
   const state = useSyncExternalStore(chat.subscribe, chat.getState);
   const [picker, setPicker] = useState<{ kind: PickerKind; filter: string }>();
-  const [draft, setDraft] = useState("");
   const [showDetails, setShowDetails] = useState(false);
+  const [isLeaving, setIsLeaving] = useState(false);
   const input = useRef<TextareaRenderable>(null);
   const transcript = useRef<ScrollBoxRenderable>(null);
 
@@ -55,71 +47,66 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
   const { cwd } = chat.conversation;
   const request = state.requests[0];
   const isWorking = state.turnStartedAt !== undefined;
-
-  const commandFilter = !picker && !request ? draft.match(/^\/(\S*)$/)?.[1] : undefined;
-  const commands =
-    commandFilter === undefined
-      ? []
-      : [...FES_COMMANDS, ...state.commands.filter(({ name }) => !FES_COMMANDS.some((command) => command.name === name))].filter(({ name }) =>
-          name.toLowerCase().startsWith(commandFilter.toLowerCase()),
-        );
-  // The shortest match comes first, or typing all of /mode would still pick /model.
-  if (commandFilter) commands.sort((a, b) => a.name.length - b.name.length);
+  const isOpened = state.opened.name === state.profile.name;
+  const mode = isOpened && settingName(state.options, "mode");
 
   function openConversation(conversation: Conversation) {
     void chat.close();
     setChat(new Chat(conversation));
   }
 
-  function setInput(text: string) {
-    input.current?.setText(text);
-    if (input.current) input.current.cursorOffset = text.length;
-    setDraft(text);
-  }
-
   function submit(text: string) {
-    if (!text.trim()) return;
-    setInput("");
     transcript.current?.scrollTo(transcript.current.scrollHeight);
 
-    const [, command, filter = ""] = text.trim().match(/^\/(\S+)\s*(.*)$/) ?? [];
-    if (command === "exit") return onExit(chat);
-    if (command === "new") return openConversation(createConversation(cwd, state.profile.name));
+    const [, command, argument = ""] = text.match(/^\/(\S+)\s*(.*)$/) ?? [];
+    if (command === "exit" || command === "quit") return onExit(chat);
+    if (command === "clear" || command === "new") return openConversation(createConversation(cwd, state.profile.name));
     if (command === "use" || command === "resume" || (command && command in SETTING_COMMANDS)) {
-      return setPicker({ kind: command as PickerKind, filter });
+      const kind = command as PickerKind;
+      const filter = argument.toLowerCase();
+      const matches = pickerItems(kind).filter(({ name }) => name.toLowerCase().includes(filter));
+      const match = matches.find(({ name }) => name.toLowerCase() === filter) ?? (matches.length === 1 ? matches[0] : undefined);
+      // "/use codex" and "/model fable" say it all; the picker is for everything less clear.
+      if (filter && match) return match.isCurrent ? undefined : match.pick();
+      return setPicker({ kind, filter: argument });
     }
-    chat.send(text.trim());
+    chat.send(text);
   }
+
+  function changeMode() {
+    const option = settingOf(state.options, "mode");
+    // A mode that never asks can only be chosen on purpose, with /permissions.
+    const modes = choicesOf(option).filter(({ value }) => !/bypass|full-access/i.test(value));
+    const next = modes[(modes.findIndex(({ value }) => value === option?.currentValue) + 1) % modes.length];
+    if (option && next) void chat.setOption(option.id, next.value);
+  }
+
+  useEffect(() => {
+    if (!isLeaving) return;
+    const timer = setTimeout(() => setIsLeaving(false), 2000);
+    return () => clearTimeout(timer);
+  }, [isLeaving]);
 
   useKeyboard((key) => {
     if (key.ctrl && key.name === "c") {
+      key.preventDefault();
       if (picker) setPicker(undefined);
       else if (isWorking) chat.stop();
-      else if (draft) setInput("");
-      else onExit(chat);
-      return key.preventDefault();
-    }
-    if (key.ctrl && key.name === "r") {
-      setShowDetails(!showDetails);
-      return key.preventDefault();
-    }
-    if ((key.name === "pageup" || key.name === "pagedown") && request?.kind !== "permission") {
-      transcript.current?.scrollBy(key.name === "pageup" ? -0.5 : 0.5, "viewport");
-      return key.preventDefault();
-    }
-    if (picker || request?.kind === "question") return;
-    if (key.name === "escape" && isWorking) return chat.stop();
-    if (request) return;
-
-    if (key.name === "tab") {
+      else if (input.current?.plainText) input.current.setText("");
+      else if (isLeaving) onExit(chat);
+      else setIsLeaving(true);
+    } else if (key.ctrl && key.name === "o") {
       key.preventDefault();
-      if (commandFilter !== undefined) {
-        if (commands[0]) setInput(`/${commands[0].name} `);
-        return;
-      }
-      const index = profiles.findIndex((profile) => profile.name === state.profile.name);
-      const next = profiles[(index + (key.shift ? -1 : 1) + profiles.length) % profiles.length]!;
-      if (next.name !== state.profile.name) chat.use(next);
+      setShowDetails(!showDetails);
+    } else if ((key.name === "pageup" || key.name === "pagedown") && request?.kind !== "permission") {
+      key.preventDefault();
+      transcript.current?.scrollBy(key.name === "pageup" ? -0.5 : 0.5, "viewport");
+    } else if (key.name === "tab" && key.shift && !picker && !request) {
+      key.preventDefault();
+      if (isOpened) changeMode();
+      else chat.openChosen();
+    } else if (key.name === "escape" && request?.kind === "permission") {
+      chat.stop();
     }
   });
 
@@ -134,7 +121,7 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
   return (
     <box flexDirection="column" width="100%" height="100%" paddingX={2} paddingTop={1} backgroundColor={color.background}>
       <scrollbox ref={transcript} flexGrow={1} stickyScroll stickyStart="bottom" scrollbarOptions={{ visible: false }} contentOptions={{ flexDirection: "column" }}>
-        {state.parts.length === 0 && <Home cwd={cwd} profiles={profiles} current={state.profile.name} rows={Math.min(8, height - 18)} />}
+        {state.parts.length === 0 && <Home cwd={cwd} rows={Math.min(8, height - 18)} agents={<Agents chat={chat} profiles={profiles} current={state.profile} />} />}
         {state.parts.map((part, index) => (
           <TranscriptPart
             key={index}
@@ -156,48 +143,31 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
           title={picker.kind}
           initialFilter={picker.filter}
           items={pickerItems(picker.kind)}
+          isOpening={state.connection === "opening"}
           onClose={() => setPicker(undefined)}
         />
       )}
-      {!request && !picker && (
-        <box border borderColor={color.muted} paddingX={1} flexDirection="row" flexShrink={0}>
-          <text width={2} flexShrink={0} fg={color.accent}>
-            →
+      <Prompt chat={chat} state={state} profiles={profiles} input={input} isActive={!request && !picker} onSubmit={submit}>
+        <box flexDirection="column" flexShrink={0} paddingBottom={1}>
+          {/* The home screen already lists the agents. */}
+          {state.parts.length > 0 && (
+            <box flexDirection="row" height={1} columnGap={2}>
+              <Agents chat={chat} profiles={profiles} current={state.profile} />
+            </box>
+          )}
+          <text fg={color.muted} wrapMode="none" truncate>
+            {isOpened ? describeSession(state) : "opens when you type"}
           </text>
-          <textarea
-            ref={input}
-            focused
-            flexGrow={1}
-            minHeight={1}
-            maxHeight={8}
-            initialValue={draft}
-            placeholder={isWorking ? "Add a follow-up" : state.parts.length > 0 ? "Reply" : "What are we doing?"}
-            placeholderColor={color.faint}
-            textColor={color.text}
-            keyBindings={[
-              { name: "return", action: "submit" },
-              { name: "return", shift: true, action: "newline" },
-              { name: "return", meta: true, action: "newline" },
-              { name: "j", ctrl: true, action: "newline" },
-            ]}
-            onContentChange={() => flushSync(() => setDraft(input.current?.plainText ?? ""))}
-            onSubmit={() => submit(input.current?.plainText ?? "")}
-          />
+          <box flexDirection="row" height={1} justifyContent="space-between" columnGap={2}>
+            <text fg={color.faint} flexShrink={0}>
+              {isLeaving ? "Press ctrl+c again to leave" : `${mode ? `${mode} (shift+tab) · ` : ""}? for shortcuts`}
+            </text>
+            <text fg={color.faint} flexShrink={1} wrapMode="none" truncate>
+              {cwd.replace(homedir(), "~")}
+            </text>
+          </box>
         </box>
-      )}
-
-      {commandFilter !== undefined && commands.length > 0 ? (
-        <box paddingY={1} flexShrink={0}>
-          <List
-            key={commandFilter}
-            maxRows={8}
-            items={commands.map(({ name, description }) => ({ name: `/${name}`, description }))}
-            onPick={(index) => submit(`/${commands[index]!.name}`)}
-          />
-        </box>
-      ) : (
-        <Footer state={state} profiles={profiles.map(({ name }) => name)} cwd={cwd} />
-      )}
+      </Prompt>
     </box>
   );
 
@@ -207,7 +177,10 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
         name: profile.name,
         description: profile.name === profile.agent ? undefined : `another ${profile.agent} account`,
         isCurrent: profile.name === state.profile.name,
-        pick: () => chat.use(profile),
+        pick: () => {
+          chat.use(profile);
+          chat.openChosen();
+        },
       }));
     }
     if (kind === "resume") {
@@ -232,11 +205,13 @@ function Picker({
   title,
   initialFilter,
   items,
+  isOpening,
   onClose,
 }: {
   title: string;
   initialFilter: string;
   items: PickerItem[];
+  isOpening: boolean;
   onClose: () => void;
 }) {
   const [filter, setFilter] = useState(initialFilter);
@@ -257,7 +232,7 @@ function Picker({
         </text>
       </box>
       {items.length === 0 ? (
-        <text fg={color.faint}>Nothing to choose here.</text>
+        <text fg={color.faint}>{isOpening ? "Waiting for the agent to open…" : "Nothing to choose here."}</text>
       ) : (
         <List
           key={filter}
@@ -274,8 +249,8 @@ function Picker({
 }
 
 function Status({ state }: { state: ChatState }) {
-  const { plan, turnStartedAt, connection, profile, requests, queue } = state;
-  const isBusy = turnStartedAt !== undefined || connection === "opening";
+  const { plan, turnStartedAt, connection, opened, profile, requests, queue } = state;
+  const isBusy = turnStartedAt !== undefined || (connection === "opening" && opened.name === profile.name);
   const [tick, setTick] = useState(0);
   useEffect(() => {
     if (!isBusy) return;
@@ -323,45 +298,33 @@ function Status({ state }: { state: ChatState }) {
   );
 }
 
-function Footer({ state, profiles, cwd }: { state: ChatState; profiles: string[]; cwd: string }) {
-  const { options, usage, parts, profile } = state;
+function describeSession({ options, usage, parts }: ChatState) {
   const editedFiles = new Set(parts.flatMap((part) => (part.status === "done" ? (part.changes ?? []).map((change) => change.path) : []))).size;
-  const status = [
+  const facts = [
     settingName(options, "model"),
     settingName(options, "thought_level"),
-    settingName(options, "mode"),
     usage && usage.size > 0 && `${Math.round((usage.used / usage.size) * 100)}% context used`,
     editedFiles > 0 && `${editedFiles} ${editedFiles === 1 ? "file" : "files"} edited`,
-  ].filter(Boolean);
+  ];
+  return facts.filter(Boolean).join(" · ") || " ";
+}
 
+function Agents({ chat, profiles, current }: { chat: Chat; profiles: Profile[]; current: Profile }) {
   return (
-    <box flexDirection="column" flexShrink={0} paddingBottom={1}>
-      {/* The home screen already lists the agents. */}
-      {parts.length > 0 && (
-        <box flexDirection="row" height={1} columnGap={2}>
-          {profiles.map((name) => (
-            <text key={name} flexShrink={0} fg={name === profile.name ? color.text : color.faint}>
-              <span fg={name === profile.name ? color.accent : color.faint}>⬢</span> {name}
-            </text>
-          ))}
-          {profiles.length > 1 && (
-            <text flexShrink={1} fg={color.faint} wrapMode="none" truncate>
-              tab to switch
-            </text>
-          )}
-        </box>
+    <>
+      {profiles.map((profile) => {
+        const isCurrent = profile.name === current.name;
+        return (
+          <text key={profile.name} flexShrink={0} fg={isCurrent ? color.text : color.muted} onMouseDown={() => chat.use(profile)}>
+            <span fg={isCurrent ? color.accent : color.faint}>⬢</span> {profile.name}
+          </text>
+        );
+      })}
+      {profiles.length > 1 && (
+        <text flexShrink={1} fg={color.faint} wrapMode="none" truncate>
+          tab to switch
+        </text>
       )}
-      <text fg={color.muted} wrapMode="none" truncate>
-        {status.join(" · ") || " "}
-      </text>
-      <box flexDirection="row" height={1} justifyContent="space-between" columnGap={2}>
-        <text fg={color.faint} flexShrink={0}>
-          / for commands · ctrl+r for details
-        </text>
-        <text fg={color.faint} flexShrink={1} wrapMode="none" truncate>
-          {cwd.replace(homedir(), "~")}
-        </text>
-      </box>
-    </box>
+    </>
   );
 }

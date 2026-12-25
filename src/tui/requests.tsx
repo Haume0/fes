@@ -43,6 +43,7 @@ export function Permission({ request, answer }: Extract<AgentRequest, { kind: "p
         </box>
       </scrollbox>
       <List
+        isNumbered
         items={options.map((option) => ({ name: option.name }))}
         onPick={(index) => {
           // The request can appear while a follow-up is being typed, and the enter meant for that must not approve it.
@@ -84,7 +85,7 @@ export function Question({ request, answer }: Extract<AgentRequest, { kind: "que
         <text>
           <strong>{request.message}</strong>
         </text>
-        <List items={[{ name: "Yes" }, { name: "No" }]} onPick={(index) => answer({ action: index === 0 ? "accept" : "decline" })} />
+        <List isNumbered items={[{ name: "Yes" }, { name: "No" }]} onPick={(index) => answer({ action: index === 0 ? "accept" : "decline" })} />
       </box>
     );
   }
@@ -133,6 +134,7 @@ export function Question({ request, answer }: Extract<AgentRequest, { kind: "que
       ) : (
         <List
           key={key}
+          isNumbered
           items={[
             ...choices.map((choice) => ({
               name: choice.title,

@@ -36,7 +36,10 @@ export type AgentRequest =
 
 export type ChatState = {
   profile: Profile;
-  connection: "opening" | "open" | "closed";
+  // The agent that is running, which the fields up to usage are about. It differs from profile after
+  // choosing another agent, until that one is needed.
+  opened: Profile;
+  connection: "opening" | "open" | "failed";
   turnStartedAt: number | undefined;
   parts: Part[];
   plan: PlanEntry[];
@@ -74,8 +77,10 @@ export class Chat {
   private lastRequestId = 0;
 
   constructor(readonly conversation: Conversation) {
+    const profile = listProfiles().find(({ name }) => name === conversation.profile) ?? listProfiles()[0]!;
     this.state = {
-      profile: listProfiles().find((profile) => profile.name === conversation.profile) ?? listProfiles()[0]!,
+      profile,
+      opened: profile,
       connection: "opening",
       turnStartedAt: undefined,
       parts: db
@@ -90,7 +95,7 @@ export class Chat {
       usage: undefined,
     };
     this.savedParts = this.state.parts.length;
-    this.use(this.state.profile);
+    this.start(this.state.profile);
   }
 
   subscribe = (listener: () => void) => {
@@ -104,15 +109,24 @@ export class Chat {
     for (const listener of this.listeners) listener();
   }
 
+  // Only chooses who answers next. The agent opens once it is needed, so moving past one costs nothing
+  // and going back to the one that is still open does not reopen it.
   use(profile: Profile) {
     if (this.state.turnStartedAt) return this.notice("Stop the reply with esc before switching.");
-    this.set({ profile, connection: "opening", plan: [], options: [], commands: [], usage: undefined });
+    this.set({ profile });
     db.query("UPDATE conversations SET profile = ? WHERE id = ?").run(profile.name, this.conversation.id);
+    if (this.state.queue.length > 0) this.openChosen();
+  }
 
+  openChosen() {
+    if (this.state.opened.name !== this.state.profile.name) this.start(this.state.profile);
+    else this.sendQueued();
+  }
+
+  private start(profile: Profile) {
+    this.set({ opened: profile, connection: "opening", plan: [], options: [], commands: [], usage: undefined });
     const thisSwitch = ++this.lastSwitch;
     this.switching = this.switching.then(async () => {
-      // Tabbing past an agent on the way to the next one should not start it.
-      if (this.connection) await Bun.sleep(300);
       if (this.lastSwitch !== thisSwitch) return;
       await this.connection?.close();
       this.connection = undefined;
@@ -142,7 +156,7 @@ export class Chat {
       mcpServers: [],
       systemPrompt: connection.capabilities?.sessionCapabilities?.systemPrompt ? RUNNING_IN_FES : undefined,
     };
-    const stored = this.storedSession();
+    const stored = this.storedSession(profile);
     if (stored) {
       try {
         const resumed = await connection.agent.request(methods.agent.session.resume, { ...setup, sessionId: stored.session_id });
@@ -151,7 +165,7 @@ export class Chat {
         return;
       } catch {
         this.notice(`${profile.name} could not reopen its session and continues from the conversation history.`);
-        this.forgetSession();
+        this.forgetSession(profile);
       }
     }
     const created = await connection.agent.request(methods.agent.session.new, setup);
@@ -161,13 +175,13 @@ export class Chat {
 
   send(text: string) {
     this.set({ queue: [...this.state.queue, text] });
-    if (this.state.connection === "closed") this.use(this.state.profile);
-    else this.sendQueued();
+    if (this.state.connection === "failed") this.start(this.state.profile);
+    else this.openChosen();
   }
 
   private sendQueued() {
-    const { connection, turnStartedAt, queue } = this.state;
-    if (connection !== "open" || turnStartedAt || queue.length === 0) return;
+    const { profile, opened, connection, turnStartedAt, queue } = this.state;
+    if (opened.name !== profile.name || connection !== "open" || turnStartedAt || queue.length === 0) return;
 
     this.turn = this.runTurn(queue.join("\n\n")).then(() => this.sendQueued());
   }
@@ -192,12 +206,11 @@ export class Chat {
         if (!/earlier reasoning|invalid_encrypted_content/.test(reason)) throw error;
         this.set({ parts: this.state.parts.slice(0, this.savedParts) });
         this.notice(`${profile.name} cannot read the other account's session and continues from the conversation history.`);
-        this.forgetSession();
+        this.forgetSession(profile);
         await this.connection?.close();
         await this.open(profile);
         await this.prompt(text, promptId);
       }
-      this.agentIsUpToDate = true;
       if (this.stopped) this.notice("Stopped");
     } catch (error) {
       this.fail(error);
@@ -211,20 +224,30 @@ export class Chat {
   }
 
   private async prompt(text: string, promptId: number) {
-    const seen = this.storedSession()?.seen_message_id ?? 0;
-    db.query("INSERT OR IGNORE INTO agent_sessions VALUES (?, ?, ?, 0)").run(this.conversation.id, this.state.profile.agent, this.sessionId);
+    const { profile } = this.state;
+    const seen = this.storedSession(profile)?.seen_message_id ?? 0;
+    db.query("INSERT OR IGNORE INTO agent_sessions VALUES (?, ?, ?, 0)").run(this.conversation.id, profile.agent, this.sessionId);
 
     const unseen = db
       .query<Message, [number, number, number]>("SELECT * FROM messages WHERE conversation_id = ? AND id > ? AND id < ? ORDER BY id")
       .all(this.conversation.id, seen, promptId);
-    if (unseen.length > 0) this.notice(`${this.state.profile.name} caught up on the conversation`);
+    // Agents only recognize a command at the very start of a message, so the history waits for the next one.
+    const handsOver = unseen.length > 0 && !/^\/\S+(\s|$)/.test(text);
+    if (handsOver) this.notice(`${profile.name} caught up on the conversation`);
 
     const { stopReason } = await this.connection!.agent.request(methods.agent.session.prompt, {
       sessionId: this.sessionId,
-      prompt: [{ type: "text", text: withHistory(unseen, text) }],
+      prompt: [{ type: "text", text: handsOver ? withHistory(unseen, text) : text }],
     });
+    this.agentIsUpToDate = handsOver || unseen.length === 0;
     if (stopReason === "max_tokens" || stopReason === "max_turn_requests") this.notice("The agent reached its limit for one reply.");
     if (stopReason === "refusal") this.notice("The agent declined to continue.");
+  }
+
+  takeQueue() {
+    const { queue } = this.state;
+    this.set({ queue: [] });
+    return queue.join("\n\n");
   }
 
   stop() {
@@ -278,7 +301,7 @@ export class Chat {
         if (last?.kind === "text" && last.author !== "user" && this.savedParts < this.state.parts.length) {
           this.set({ parts: [...this.state.parts.slice(0, -1), { ...last, text: last.text + update.content.text }] });
         } else if (update.content.text.trim()) {
-          this.addPart({ author: this.state.profile.name, kind: "text", text: update.content.text });
+          this.addPart({ author: this.state.opened.name, kind: "text", text: update.content.text });
         }
         return;
       }
@@ -297,11 +320,11 @@ export class Chat {
   }
 
   private receiveTool(update: ToolCall | ToolCallUpdate) {
-    const { parts, profile } = this.state;
+    const { parts, opened } = this.state;
     const known = parts.findLast((part) => part.toolCallId === update.toolCallId);
     // An update carries only what changed since the last one.
     const part: Part = {
-      author: profile.name,
+      author: opened.name,
       kind: "tool",
       toolCallId: update.toolCallId,
       text: update.title ?? known?.text ?? "Tool",
@@ -334,7 +357,7 @@ export class Chat {
   }
 
   private fail(error: unknown) {
-    const { profile, parts } = this.state;
+    const { opened: profile, parts } = this.state;
     const text = errorText(error);
     const isLogin = /authentication required|not logged in|please run \/login/i.test(text);
     // Claude Code also writes an API error as its reply, so do not show the same line twice.
@@ -345,18 +368,18 @@ export class Chat {
     // The next message starts a fresh process, which also covers an agent that crashed.
     const broken = this.connection;
     this.connection = undefined;
-    this.set({ connection: "closed", requests: [], options: [] });
+    this.set({ connection: "failed", requests: [], options: [] });
     this.switching = this.switching.then(() => broken?.close());
   }
 
-  private storedSession() {
+  private storedSession({ agent }: Profile) {
     return db
       .query<AgentSession, [number, string]>("SELECT * FROM agent_sessions WHERE conversation_id = ? AND agent = ?")
-      .get(this.conversation.id, this.state.profile.agent);
+      .get(this.conversation.id, agent);
   }
 
-  private forgetSession() {
-    db.query("DELETE FROM agent_sessions WHERE conversation_id = ? AND agent = ?").run(this.conversation.id, this.state.profile.agent);
+  private forgetSession({ agent }: Profile) {
+    db.query("DELETE FROM agent_sessions WHERE conversation_id = ? AND agent = ?").run(this.conversation.id, agent);
   }
 
   // Writes the parts that are not in the database yet and returns the id of the last message.
@@ -373,7 +396,7 @@ export class Chat {
     // After an error the agent may not have stored the turn, so it stays unseen and is handed over
     // again: repeating it is better than losing it.
     if (this.agentIsUpToDate && lastId > 0) {
-      db.query("UPDATE agent_sessions SET seen_message_id = ? WHERE conversation_id = ? AND agent = ?").run(lastId, this.conversation.id, this.state.profile.agent);
+      db.query("UPDATE agent_sessions SET seen_message_id = ? WHERE conversation_id = ? AND agent = ?").run(lastId, this.conversation.id, this.state.opened.agent);
     }
     return lastId;
   }

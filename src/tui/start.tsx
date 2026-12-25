@@ -6,7 +6,12 @@ import { App } from "./app.tsx";
 import { color } from "./theme.ts";
 
 export async function startTui(conversation: Conversation) {
-  const renderer = await createCliRenderer({ exitOnCtrlC: false, backgroundColor: color.background });
+  const renderer = await createCliRenderer({
+    exitOnCtrlC: false,
+    // A click would move the focus to whatever is under it, and typing would go nowhere.
+    autoFocus: false,
+    backgroundColor: color.background,
+  });
   createRoot(renderer).render(
     <App
       initial={new Chat(conversation)}

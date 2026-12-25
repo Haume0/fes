@@ -65,6 +65,15 @@ export const listRecentConversations = (cwd: string) =>
     )
     .all(cwd);
 
+export const listPrompts = (cwd: string) =>
+  db
+    .query<{ text: string }, [string]>(
+      `SELECT m.text FROM messages m JOIN conversations c ON c.id = m.conversation_id
+       WHERE c.cwd = ? AND m.author = 'user' GROUP BY m.text ORDER BY MAX(m.id) DESC LIMIT 200`,
+    )
+    .all(cwd)
+    .map(({ text }) => text);
+
 export const createConversation = (cwd: string, profile: string) =>
   db.query<Conversation, [string, string]>("INSERT INTO conversations (cwd, profile) VALUES (?, ?) RETURNING *").get(cwd, profile)!;
 
