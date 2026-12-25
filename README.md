@@ -1,54 +1,140 @@
-# Fes
+<p align="center">
+  <img src="docs/fes.png" width="216" alt="A red fez drawn with the shade blocks of a terminal">
+</p>
 
-Give your agent a fes. One conversation, any agent or account.
+<h1 align="center">Fes</h1>
 
-Fes is a terminal client for the coding agents you already have. Claude Code, Codex and OpenCode do the work; Fes keeps the conversation, so you can start it with one agent and continue with another.
+<p align="center">
+  <strong>Give your agent a fes.</strong><br>
+  One conversation in your terminal, with any coding agent or account.
+</p>
 
-Needs [Bun](https://bun.sh) and at least one of: Claude Code (2.1.327 or newer), Codex (0.166 or newer), OpenCode.
+<p align="center">
+  <a href="#install">Install</a> ·
+  <a href="#switching">Switching</a> ·
+  <a href="#more-accounts">More accounts</a> ·
+  <a href="#keys-and-commands">Keys and commands</a>
+</p>
+
+Every coding agent keeps its conversations to itself. Start something in Claude Code, move to Codex, and you explain it all again.
+
+In Fes the conversation belongs to you, not to the agent. Claude Code, Codex and OpenCode do the work, and you change between them in the middle of a conversation. **Heads change, the fes stays.**
+
+![Claude fixes a bug, then Codex writes the test for it in the same conversation](docs/switch.png)
+
+Fes is not another agent or model. It is a client for the agents you already have, and it uses their own login and settings. There is no server; everything Fes stores is in `~/.fes` on your computer.
+
+## Install
+
+You need [Bun](https://bun.sh) and at least one of these agents, installed and logged in:
+
+- Claude Code 2.1.327 or newer
+- Codex 0.166 or newer
+- OpenCode
+
+Fes is not on npm yet, so it runs from this repository:
 
 ```bash
+git clone https://github.com/Haume0/fes.git
+cd fes
 bun install
-bun link    # makes the `fes` command available
-fes         # start in the folder you want to work in
+bun link
 ```
 
-Fes uses the installed agents with their own login and settings. `fes --continue` reopens the last conversation in the folder.
+Then start it in the folder you want to work in:
 
-## In the chat
+```bash
+fes
+```
 
-| Key or command | |
-|---|---|
-| `/` | commands, both those of Fes and the agent's own |
-| `@` | file paths |
-| `!git status` | run a shell command; the agent sees the output with your next message |
-| `ctrl+v` | paste an image; dragging an image file into the terminal works too |
-| `↑` | earlier messages in this folder, or the last queued one to edit it |
-| `↓` | review the changes that are not committed, file by file |
-| `tab` `tab` | choose the agent or account, or add an account |
-| `/use codex` | go straight to one |
-| `/model`, `/effort`, `/permissions` | the agent's own settings; `/model fable` picks directly |
-| `shift+tab` | change the mode, without the ones that never ask |
-| `/resume`, `/clear` | open an earlier conversation, start a new one |
-| `ctrl+o` | show diffs and command output |
-| `esc` | stop the reply |
-| `shift+enter`, `alt+enter` or `ctrl+j` | new line |
-| `ctrl+c` | stop or clear the input; twice to leave |
-| `?` | show the shortcuts |
+`fes --continue` opens the last conversation in that folder again.
 
-A message or `!` command sent while the agent works waits until it finishes.
+> [!NOTE]
+> Fes is at an early stage. It is used on Windows and tested on Linux; nobody has tried it on macOS yet.
 
-Next to the input is how much of the limit is used, such as `5h 71% · 7d 9%`. The list of agents shows it for all of them, and when it resets. Only a running agent reports this, so for the others Fes shows the last known state. When a limit is reached, Fes asks whether to continue with another agent or account; it never switches on its own.
+## Switching
 
-An agent that joins later gets the messages it has not seen as text. That includes which tools ran, but not their full output. A command sent right after a switch goes without them; they follow with the next message.
+Press `tab` twice and choose who continues, or type `/use codex`.
+
+![The list of agents and accounts, with how much of each limit is used](docs/agents.png)
+
+The list shows how much of each limit is used and when it resets. When you reach a limit, Fes asks whether to continue with another agent or account. It never switches on its own.
+
+| From | To | What happens |
+|---|---|---|
+| `claude` | `claude-2` | The same session continues on the other account. |
+| `codex` | `codex-2` | The same, unless Codex cannot read the other account's session. Then it continues from the messages. |
+| `claude` | `codex` | Codex gets the messages it has not seen, then your new one. |
+
+A different agent gets the original messages, not a summary. It sees which tools ran but not their full output, and nothing of the other agent's thinking. In a very long conversation the oldest messages are left out.
+
+## Reviewing changes
+
+Press `↓` to go through everything that is not committed, file by file, with the agent that changed it.
+
+![The review screen with the diff of one file](docs/review.png)
 
 ## More accounts
 
-Press `tab` twice and choose `+ claude account` or `+ codex account` (or `/account`). The login page opens in the browser, and the conversation continues on the new account. `/login` logs in to the current one again. For a name of your choice there is `fes profile add claude-work` outside the chat.
+Press `tab` twice and choose `+ claude account` or `+ codex account`. The login page opens in your browser, and the conversation continues on the new account. The agent's own CLI does the login; Fes never reads or stores a token.
 
-An extra account has its own login and shares everything else with the installed agent: sessions, instructions, settings, skills, plugins and MCP servers. Two exceptions: MCP servers that need a login ask for it once per account, and a Claude Code `settings.json` that contains an API key is not shared, because the key would win over the account's login. On Windows, files such as `CLAUDE.md` are copied to the account when the original changes, because linking them needs administrator rights.
+An extra account has its own login and shares the rest with the installed agent: sessions, instructions, settings, skills, plugins and MCP servers.
 
-Conversations, pasted images and extra accounts are stored in `~/.fes`.
+<details>
+<summary>Exceptions and custom names</summary>
+
+- An MCP server that needs a login asks for it once per account.
+- A Claude Code `settings.json` with an API key in it is not shared, because the key would win over the account's login.
+- On Windows, files such as `CLAUDE.md` are copied to the account when the original changes, because linking them needs administrator rights.
+- For a name of your choice, run `fes profile add claude-work` outside the chat.
+
+</details>
+
+> [!IMPORTANT]
+> Fes is not affiliated with Anthropic, OpenAI or OpenCode. Check your provider's terms before you use a subscription or several accounts through another client.
+
+## Keys and commands
+
+| Key or command | What it does |
+|---|---|
+| `tab` `tab` | choose the agent or account, or add an account |
+| `/` | commands of Fes and of the agent |
+| `@` | file paths |
+| `!git status` | run a shell command; the agent sees the output with your next message |
+| `/model`, `/effort`, `/permissions` | settings of the agent; `/model fable` picks directly |
+| `shift+tab` | change the mode, without the ones that never ask |
+| `↓` | review the changes |
+| `esc` | stop the reply |
+| `?` | show the shortcuts |
+
+<details>
+<summary>All the others</summary>
+
+| Key or command | What it does |
+|---|---|
+| `↑` | earlier messages in this folder, or the last queued one to edit it |
+| `ctrl+v` | paste an image; dragging an image file into the terminal works too |
+| `ctrl+o` | show diffs and command output in the conversation |
+| `shift+enter`, `alt+enter` or `ctrl+j` | new line |
+| `ctrl+c` | stop or clear the input; twice to leave |
+| `/use codex` | go straight to an agent or account |
+| `/resume`, `/clear` | open an earlier conversation, start a new one |
+| `/account`, `/login` | add an account, log in to the current one again |
+| `/diff` | review the changes |
+
+</details>
+
+You can keep typing while the agent works. Messages and `!` commands wait until it finishes.
 
 ## Development
 
-`bun run typecheck` and `bun test`. The tests drive the TUI with the real agent binaries and a fake API; the OpenCode test is skipped when `opencode` is not installed.
+```bash
+bun run typecheck
+bun test
+```
+
+Fes is written in TypeScript with [OpenTUI](https://github.com/anomalyco/opentui) and talks to the agents over the [Agent Client Protocol](https://agentclientprotocol.com). The tests drive the interface with the real agents and a fake API, so they do not use your accounts. The OpenCode test is skipped when `opencode` is not installed.
+
+## Why "Fes"?
+
+If the model is the head, Fes is what you put on it. *Fes* is Turkish for the hat.
