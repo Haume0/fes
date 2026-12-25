@@ -1,16 +1,16 @@
 import type { ElicitationPropertySchema, ElicitationContentValue, EnumOption } from "@agentclientprotocol/sdk";
 import type { ScrollBoxRenderable } from "@opentui/core";
-import { useKeyboard, useRenderer, useTerminalDimensions } from "@opentui/react";
+import { useKeyboard, useTerminalDimensions } from "@opentui/react";
 import { useRef, useState } from "react";
 import type { AgentRequest } from "../chat.ts";
 import { List } from "./list.tsx";
-import { color, syntaxStyleOf } from "./theme.ts";
+import { useTheme } from "./theme.tsx";
 import { Diff } from "./transcript.tsx";
 
 export function Permission({ request, answer }: Extract<AgentRequest, { kind: "permission" }>) {
   const { toolCall, options } = request;
   const { height } = useTerminalDimensions();
-  const syntaxStyle = syntaxStyleOf(useRenderer());
+  const { color, syntaxStyle } = useTheme();
   const body = useRef<ScrollBoxRenderable>(null);
   const [bodyHeight, setBodyHeight] = useState(1);
   const [openedAt] = useState(Date.now);
@@ -20,7 +20,7 @@ export function Permission({ request, answer }: Extract<AgentRequest, { kind: "p
 
   return (
     <box flexDirection="column" border borderColor={color.accent} paddingX={1} gap={1} flexShrink={0}>
-      <text>
+      <text fg={color.text}>
         <strong>Allow this?</strong>
       </text>
       {/* A long command or plan scrolls, so that nothing is approved unseen and the options stay on screen. */}
@@ -63,6 +63,7 @@ function choicesOf(field: ElicitationPropertySchema): EnumOption[] {
 
 // An agent's question arrives as a form. Its fields are asked one after the other.
 export function Question({ request, answer }: Extract<AgentRequest, { kind: "question" }>) {
+  const { color } = useTheme();
   const fields = "requestedSchema" in request ? Object.entries((request.requestedSchema as { properties?: Record<string, ElicitationPropertySchema> }).properties ?? {}) : [];
   // A choice comes with a separate text field for an answer of one's own: question_0 and question_0_custom.
   const questions = fields.filter(([key]) => !fields.some(([other, field]) => key.startsWith(`${other}_`) && choicesOf(field).length > 0));
@@ -82,7 +83,7 @@ export function Question({ request, answer }: Extract<AgentRequest, { kind: "que
   if (!question) {
     return (
       <box flexDirection="column" border borderColor={color.accent} paddingX={1} gap={1} flexShrink={0}>
-        <text>
+        <text fg={color.text}>
           <strong>{request.message}</strong>
         </text>
         <List isNumbered items={[{ name: "Yes" }, { name: "No" }]} onPick={(index) => answer({ action: index === 0 ? "accept" : "decline" })} />
@@ -105,7 +106,7 @@ export function Question({ request, answer }: Extract<AgentRequest, { kind: "que
 
   return (
     <box flexDirection="column" border borderColor={color.accent} paddingX={1} gap={1} flexShrink={0}>
-      <text>
+      <text fg={color.text}>
         <strong>{description ?? request.message}</strong>
         {questions.length > 1 && (
           <span fg={color.faint}>
@@ -123,7 +124,10 @@ export function Question({ request, answer }: Extract<AgentRequest, { kind: "que
             key={key}
             focused
             flexGrow={1}
+            textColor={color.text}
+            cursorColor={color.text}
             placeholder="Your answer"
+            placeholderColor={color.faint}
             onSubmit={(value) => {
               const text = String(value).trim();
               const isNumber = field.type === "number" || field.type === "integer";

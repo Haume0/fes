@@ -9,7 +9,7 @@ import type { Profile } from "../db.ts";
 import { listFiles } from "../files.ts";
 import { List } from "./list.tsx";
 import type { ListItem } from "./list.tsx";
-import { color } from "./theme.ts";
+import { useTheme } from "./theme.tsx";
 
 const FES_COMMANDS = [
   { name: "use", description: "Continue with another agent or account" },
@@ -53,6 +53,7 @@ export function Prompt({
   onSubmit: (text: string) => void;
   children: ReactNode;
 }) {
+  const { color } = useTheme();
   const { cwd } = chat.conversation;
   const isWorking = state.turnStartedAt !== undefined;
   const [draft, setDraft] = useState("");
@@ -190,6 +191,7 @@ export function Prompt({
           placeholder={isWorking ? "Add a follow-up" : state.parts.length > 0 ? "Reply" : "What are we doing?"}
           placeholderColor={color.faint}
           textColor={color.text}
+          cursorColor={color.text}
           keyBindings={[
             { name: "return", action: "submit" },
             { name: "return", shift: true, action: "newline" },

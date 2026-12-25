@@ -1,8 +1,7 @@
-import { useRenderer } from "@opentui/react";
 import { structuredPatch } from "diff";
 import { memo } from "react";
 import type { FileChange, Part } from "../chat.ts";
-import { color, syntaxStyleOf } from "./theme.ts";
+import { useTheme } from "./theme.tsx";
 
 const DETAIL_LINES = 20;
 
@@ -13,6 +12,7 @@ const shorten = (text: string, cwd: string) => text.replaceAll(`${cwd}/`, "");
 
 // Without line numbers: agents often send only the edited piece of a file, so the numbers would be wrong.
 export function Diff({ change, maxLines = Infinity }: { change: FileChange; maxLines?: number }) {
+  const { color } = useTheme();
   const lines = hunksOf(change).flatMap((hunk, index) => (index > 0 ? ["  ⋯", ...hunk.lines] : hunk.lines));
   return (
     <box flexDirection="column" flexShrink={0}>
@@ -31,6 +31,7 @@ export function Diff({ change, maxLines = Infinity }: { change: FileChange; maxL
 }
 
 function Tool({ part, cwd, showDetails }: { part: Part; cwd: string; showDetails: boolean }) {
+  const { color } = useTheme();
   const mark = part.status === "failed" ? "✗" : part.status === "running" ? "◌" : "·";
   const output = part.output?.trimEnd().split("\n") ?? [];
 
@@ -82,7 +83,7 @@ export const TranscriptPart = memo(function TranscriptPart({
   showDetails: boolean;
   isStreaming: boolean;
 }) {
-  const syntaxStyle = syntaxStyleOf(useRenderer());
+  const { color, syntaxStyle } = useTheme();
 
   if (part.kind === "notice" || part.kind === "error") {
     return (

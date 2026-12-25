@@ -1,6 +1,6 @@
 import { flushSync, useKeyboard } from "@opentui/react";
 import { useEffect, useState } from "react";
-import { color } from "./theme.ts";
+import { useTheme } from "./theme.tsx";
 
 export type ListItem = { name: string; description?: string; isCurrent?: boolean; isChecked?: boolean };
 
@@ -20,6 +20,7 @@ export function List({
   onToggle?: (index: number) => void;
   onComplete?: (index: number) => void;
 }) {
+  const { color } = useTheme();
   const [selected, setSelected] = useState(() => Math.max(0, items.findIndex((item) => item.isCurrent)));
   // Typing in a filter shortens the list under the selection.
   const index = Math.min(selected, Math.max(0, items.length - 1));

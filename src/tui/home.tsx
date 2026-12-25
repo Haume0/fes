@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { listRecentConversations } from "../db.ts";
-import { color } from "./theme.ts";
+import { useTheme } from "./theme.tsx";
 
 export function timeAgo(time: number) {
   const minutes = Math.floor((Date.now() - time) / 60_000);
@@ -12,11 +12,12 @@ export function timeAgo(time: number) {
 }
 
 export function Home({ cwd, rows, agents }: { cwd: string; rows: number; agents: ReactNode }) {
+  const { color } = useTheme();
   const recent = listRecentConversations(cwd).slice(0, Math.max(0, rows));
 
   return (
     <box flexDirection="column" flexShrink={0}>
-      <text>
+      <text fg={color.text}>
         <strong>f e s</strong>
       </text>
       <text fg={color.faint}>give your agent a fes</text>
@@ -27,7 +28,7 @@ export function Home({ cwd, rows, agents }: { cwd: string; rows: number; agents:
 
       {recent.length > 0 && (
         <box flexDirection="column" marginTop={1}>
-          <text marginBottom={1}>
+          <text fg={color.text} marginBottom={1}>
             <strong>recently</strong>
             <span fg={color.faint}> · /resume to open</span>
           </text>
@@ -39,7 +40,7 @@ export function Home({ cwd, rows, agents }: { cwd: string; rows: number; agents:
               <text flexShrink={0} fg={color.faint}>
                 {timeAgo(conversation.updated_at)}
               </text>
-              <text flexShrink={0} bg="#1f1f1f" fg={color.muted}>
+              <text flexShrink={0} bg={color.tag} fg={color.muted}>
                 {` ${conversation.profile} `}
               </text>
             </box>

@@ -12,7 +12,7 @@ import { List } from "./list.tsx";
 import type { ListItem } from "./list.tsx";
 import { Prompt } from "./prompt.tsx";
 import { Permission, Question } from "./requests.tsx";
-import { color } from "./theme.ts";
+import { useTheme } from "./theme.tsx";
 import { TranscriptPart } from "./transcript.tsx";
 
 // Fes commands that open a setting of the agent, by the category ACP gives it.
@@ -34,6 +34,7 @@ function settingName(options: SessionConfigOption[], category: string) {
 
 export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) => void }) {
   const renderer = useRenderer();
+  const { color } = useTheme();
   const { height } = useTerminalDimensions();
   const [chat, setChat] = useState(initial);
   const state = useSyncExternalStore(chat.subscribe, chat.getState);
@@ -119,7 +120,7 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
   });
 
   return (
-    <box flexDirection="column" width="100%" height="100%" paddingX={2} paddingTop={1} backgroundColor={color.background}>
+    <box flexDirection="column" width="100%" height="100%" paddingX={2} paddingTop={1}>
       <scrollbox ref={transcript} flexGrow={1} stickyScroll stickyStart="bottom" scrollbarOptions={{ visible: false }} contentOptions={{ flexDirection: "column" }}>
         {state.parts.length === 0 && <Home cwd={cwd} rows={Math.min(8, height - 18)} agents={<Agents chat={chat} profiles={profiles} current={state.profile} />} />}
         {state.parts.map((part, index) => (
@@ -214,6 +215,7 @@ function Picker({
   isOpening: boolean;
   onClose: () => void;
 }) {
+  const { color } = useTheme();
   const [filter, setFilter] = useState(initialFilter);
   const visible = items.filter((item) => item.name.toLowerCase().includes(filter.toLowerCase()));
   useKeyboard((key) => {
@@ -223,10 +225,10 @@ function Picker({
   return (
     <box flexDirection="column" border borderColor={color.muted} paddingX={1} flexShrink={0}>
       <box flexDirection="row" height={1} marginBottom={1}>
-        <text flexShrink={0}>
+        <text flexShrink={0} fg={color.text}>
           <strong>{title} </strong>
         </text>
-        <input focused flexGrow={1} value={initialFilter} placeholder="type to filter" placeholderColor={color.faint} onInput={setFilter} />
+        <input focused flexGrow={1} textColor={color.text} cursorColor={color.text} value={initialFilter} placeholder="type to filter" placeholderColor={color.faint} onInput={setFilter} />
         <text flexShrink={0} fg={color.faint}>
           esc
         </text>
@@ -249,6 +251,7 @@ function Picker({
 }
 
 function Status({ state }: { state: ChatState }) {
+  const { color } = useTheme();
   const { plan, turnStartedAt, connection, opened, profile, requests, queue } = state;
   const isBusy = turnStartedAt !== undefined || (connection === "opening" && opened.name === profile.name);
   const [tick, setTick] = useState(0);
@@ -267,7 +270,7 @@ function Status({ state }: { state: ChatState }) {
     <box flexDirection="column" flexShrink={0} marginY={1}>
       {turnStartedAt && plan.length > 0 && (
         <box flexDirection="column" marginBottom={1}>
-          <text>
+          <text fg={color.text}>
             <span fg={color.muted}>⬢ </span>
             <strong>To-dos</strong> {open === 0 ? "all done" : `${open} left`}
           </text>
@@ -283,7 +286,7 @@ function Status({ state }: { state: ChatState }) {
           → {text.replaceAll("\n", " ")} (next)
         </text>
       ))}
-      <text>
+      <text fg={color.text}>
         <span fg={tick % 2 === 0 ? color.accent : color.faint}>⬢ </span>
         <strong>{requests.length > 0 ? "Waiting for you" : turnStartedAt ? "Working" : `Opening ${profile.name}`}</strong>
         {turnStartedAt && (
@@ -310,6 +313,7 @@ function describeSession({ options, usage, parts }: ChatState) {
 }
 
 function Agents({ chat, profiles, current }: { chat: Chat; profiles: Profile[]; current: Profile }) {
+  const { color } = useTheme();
   return (
     <>
       {profiles.map((profile) => {

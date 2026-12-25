@@ -103,8 +103,9 @@ async function startFes(options: { continue?: boolean; profile?: string } = {}) 
   const { createConversation, listRecentConversations } = await import("../src/db.ts");
   const { Chat } = await import("../src/chat.ts");
   const { App } = await import("../src/tui/app.tsx");
+  const { ThemeProvider } = await import("../src/tui/theme.tsx");
   const conversation = options.continue ? listRecentConversations(cwd)[0]! : createConversation(cwd, options.profile ?? "claude");
-  const tui = await testRender(<App initial={new Chat(conversation)} onExit={(chat) => chat.close()} />, { width: 100, height: 40, kittyKeyboard: true, exitOnCtrlC: false, autoFocus: false });
+  const tui = await testRender(<ThemeProvider><App initial={new Chat(conversation)} onExit={(chat) => chat.close()} /></ThemeProvider>, { width: 100, height: 40, kittyKeyboard: true, exitOnCtrlC: false, autoFocus: false });
 
   // The app updates on its own while an agent answers, which React reports as a mistake in test mode.
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false;
