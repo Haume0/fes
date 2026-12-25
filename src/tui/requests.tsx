@@ -1,0 +1,165 @@
+import type { ElicitationPropertySchema, ElicitationContentValue, EnumOption } from "@agentclientprotocol/sdk";
+import type { ScrollBoxRenderable } from "@opentui/core";
+import { useKeyboard, useRenderer, useTerminalDimensions } from "@opentui/react";
+import { useRef, useState } from "react";
+import type { AgentRequest } from "../chat.ts";
+import { List } from "./list.tsx";
+import { color, syntaxStyleOf } from "./theme.ts";
+import { Diff } from "./transcript.tsx";
+
+export function Permission({ request, answer }: Extract<AgentRequest, { kind: "permission" }>) {
+  const { toolCall, options } = request;
+  const { height } = useTerminalDimensions();
+  const syntaxStyle = syntaxStyleOf(useRenderer());
+  const body = useRef<ScrollBoxRenderable>(null);
+  const [bodyHeight, setBodyHeight] = useState(1);
+  const [openedAt] = useState(Date.now);
+  useKeyboard((key) => {
+    if (key.name === "pageup" || key.name === "pagedown") body.current?.scrollBy(key.name === "pageup" ? -0.5 : 0.5, "viewport");
+  });
+
+  return (
+    <box flexDirection="column" border borderColor={color.accent} paddingX={1} gap={1} flexShrink={0}>
+      <text>
+        <strong>Allow this?</strong>
+      </text>
+      {/* A long command or plan scrolls, so that nothing is approved unseen and the options stay on screen. */}
+      <scrollbox ref={body} flexGrow={0} flexShrink={0} height={Math.min(bodyHeight, Math.max(3, height - options.length - 16))}>
+        <box
+          flexDirection="column"
+          gap={1}
+          flexShrink={0}
+          onSizeChange={function () {
+            setBodyHeight(this.height);
+          }}
+        >
+        <text fg={color.muted}>{toolCall.title ?? "The agent asks for permission"}</text>
+        {toolCall.content?.map((item, index) => {
+          if (item.type === "diff") return <Diff key={index} change={{ ...item, oldText: item.oldText ?? "" }} />;
+          if (item.type === "content" && item.content.type === "text") {
+            return <markdown key={index} content={item.content.text} syntaxStyle={syntaxStyle} fg={color.muted} />;
+          }
+        })}
+        </box>
+      </scrollbox>
+      <List
+        items={options.map((option) => ({ name: option.name }))}
+        onPick={(index) => {
+          // The request can appear while a follow-up is being typed, and the enter meant for that must not approve it.
+          if (Date.now() - openedAt > 500) answer({ outcome: { outcome: "selected", optionId: options[index]!.optionId } });
+        }}
+      />
+      <text fg={color.faint}>enter to choose · pgup/pgdn to scroll · esc to stop</text>
+    </box>
+  );
+}
+
+function choicesOf(field: ElicitationPropertySchema): EnumOption[] {
+  if (field.type === "boolean") return [{ const: "true", title: "Yes" }, { const: "false", title: "No" }];
+  const source = (field.type === "array" ? field.items : field) as { oneOf?: EnumOption[]; anyOf?: EnumOption[]; enum?: string[] };
+  return source.oneOf ?? source.anyOf ?? source.enum?.map((value) => ({ const: value, title: value })) ?? [];
+}
+
+// An agent's question arrives as a form. Its fields are asked one after the other.
+export function Question({ request, answer }: Extract<AgentRequest, { kind: "question" }>) {
+  const fields = "requestedSchema" in request ? Object.entries((request.requestedSchema as { properties?: Record<string, ElicitationPropertySchema> }).properties ?? {}) : [];
+  // A choice comes with a separate text field for an answer of one's own: question_0 and question_0_custom.
+  const questions = fields.filter(([key]) => !fields.some(([other, field]) => key.startsWith(`${other}_`) && choicesOf(field).length > 0));
+
+  const [content, setContent] = useState<Record<string, ElicitationContentValue>>({});
+  const [step, setStep] = useState(0);
+  const [checked, setChecked] = useState<string[]>([]);
+  const [isTyping, setIsTyping] = useState(false);
+  useKeyboard((key) => {
+    if (key.name !== "escape") return;
+    if (isTyping) setIsTyping(false);
+    else answer({ action: "decline" });
+  });
+
+  const question = questions[step];
+  // A form without fields only asks for a yes, as MCP servers do before they run something.
+  if (!question) {
+    return (
+      <box flexDirection="column" border borderColor={color.accent} paddingX={1} gap={1} flexShrink={0}>
+        <text>
+          <strong>{request.message}</strong>
+        </text>
+        <List items={[{ name: "Yes" }, { name: "No" }]} onPick={(index) => answer({ action: index === 0 ? "accept" : "decline" })} />
+      </box>
+    );
+  }
+  const [key, field] = question;
+  const choices = choicesOf(field);
+  const ownAnswerKey = choices.length > 0 ? fields.find(([other]) => other.startsWith(`${key}_`))?.[0] : key;
+  const { title, description } = field as { title?: string; description?: string };
+
+  const next = (answers: Record<string, ElicitationContentValue>) => {
+    const all = { ...content, ...answers };
+    if (step + 1 === questions.length) return answer({ action: "accept", content: all });
+    setContent(all);
+    setChecked([]);
+    setIsTyping(false);
+    setStep(step + 1);
+  };
+
+  return (
+    <box flexDirection="column" border borderColor={color.accent} paddingX={1} gap={1} flexShrink={0}>
+      <text>
+        <strong>{description ?? request.message}</strong>
+        {questions.length > 1 && (
+          <span fg={color.faint}>
+            {" "}
+            {title} · {step + 1} of {questions.length}
+          </span>
+        )}
+      </text>
+      {choices.length === 0 || isTyping ? (
+        <box flexDirection="row" height={1}>
+          <text width={2} fg={color.accent}>
+            →
+          </text>
+          <input
+            key={key}
+            focused
+            flexGrow={1}
+            placeholder="Your answer"
+            onSubmit={(value) => {
+              const text = String(value).trim();
+              const isNumber = field.type === "number" || field.type === "integer";
+              next({ ...(checked.length > 0 && { [key]: checked }), ...(text && { [ownAnswerKey!]: isNumber ? Number(text) : text }) });
+            }}
+          />
+        </box>
+      ) : (
+        <List
+          key={key}
+          items={[
+            ...choices.map((choice) => ({
+              name: choice.title,
+              description: choice.description ?? undefined,
+              isChecked: field.type === "array" ? checked.includes(choice.const) : undefined,
+            })),
+            ...(ownAnswerKey ? [{ name: "Type your own answer" }] : []),
+          ]}
+          onToggle={
+            field.type === "array"
+              ? (index) => {
+                  const value = choices[index]?.const;
+                  if (value) setChecked(checked.includes(value) ? checked.filter((other) => other !== value) : [...checked, value]);
+                }
+              : undefined
+          }
+          onPick={(index) => {
+            const choice = choices[index];
+            if (!choice) return setIsTyping(true);
+            if (field.type === "array") return next({ [key]: checked.length > 0 ? checked : [choice.const] });
+            next({ [key]: field.type === "boolean" ? choice.const === "true" : choice.const });
+          }}
+        />
+      )}
+      <text fg={color.faint}>
+        {field.type === "array" ? "space to select · " : ""}enter to answer · esc to skip
+      </text>
+    </box>
+  );
+}

@@ -1,0 +1,79 @@
+import { flushSync, useKeyboard } from "@opentui/react";
+import { useEffect, useState } from "react";
+import { color } from "./theme.ts";
+
+export type ListItem = { name: string; description?: string; isCurrent?: boolean; isChecked?: boolean };
+
+// The one selectable list of the app: pickers, permission requests, questions and slash commands.
+export function List({
+  items,
+  maxRows = 10,
+  onPick,
+  onToggle,
+}: {
+  items: ListItem[];
+  maxRows?: number;
+  onPick: (index: number) => void;
+  onToggle?: (index: number) => void;
+}) {
+  const [selected, setSelected] = useState(() => Math.max(0, items.findIndex((item) => item.isCurrent)));
+  // Typing in a filter shortens the list under the selection.
+  const index = Math.min(selected, Math.max(0, items.length - 1));
+  useEffect(() => setSelected(index), [index]);
+
+  useKeyboard((key) => {
+    if (items.length === 0) return;
+    // Keys pressed quickly arrive together. Without the flush an enter right after an arrow
+    // would pick the old row, which in a permission request means approving what was refused.
+    if (key.name === "up") flushSync(() => setSelected((index - 1 + items.length) % items.length));
+    else if (key.name === "down") flushSync(() => setSelected((index + 1) % items.length));
+    else if (key.name === "space" && onToggle) onToggle(index);
+    else if (key.name === "return" && !key.shift && !key.meta) onPick(index);
+    else return;
+    key.preventDefault();
+  });
+
+  const first = Math.max(0, Math.min(index - Math.floor(maxRows / 2), items.length - maxRows));
+  const hasMark = items.some((item) => item.isCurrent || item.isChecked !== undefined);
+  const nameWidth = Math.min(36, Math.max(...items.map((item) => item.name.length)) + 2);
+
+  return (
+    <box flexDirection="column" flexShrink={0}>
+      {items.length === 0 && <text fg={color.faint}>Nothing matches</text>}
+      {items.slice(first, first + maxRows).map((item, row) => {
+        const isSelected = first + row === index;
+        return (
+          <box key={first + row} flexDirection="row" height={1} onMouseDown={() => onPick(first + row)}>
+            <text width={2} flexShrink={0} fg={color.accent}>
+              {isSelected ? "→" : " "}
+            </text>
+            {hasMark && (
+              <text width={2} flexShrink={0} fg={item.isCurrent ? color.accent : isSelected ? color.text : color.muted}>
+                {item.isChecked !== undefined ? (item.isChecked ? "☒" : "☐") : item.isCurrent ? "⬢" : " "}
+              </text>
+            )}
+            <text
+              width={item.description ? nameWidth : undefined}
+              flexShrink={item.description ? 0 : 1}
+              fg={isSelected ? color.text : color.muted}
+              wrapMode="none"
+              truncate
+            >
+              {item.name}
+            </text>
+            {item.description && (
+              <text flexShrink={1} fg={color.faint} wrapMode="none" truncate>
+                {item.description.replaceAll("\n", " ")}
+              </text>
+            )}
+          </box>
+        );
+      })}
+      {items.length > maxRows && (
+        <text fg={color.faint} paddingLeft={2}>
+          {index + 1} of {items.length}
+        </text>
+      )}
+    </box>
+  );
+}

@@ -1,0 +1,124 @@
+import { useRenderer } from "@opentui/react";
+import { structuredPatch } from "diff";
+import { memo } from "react";
+import type { FileChange, Part } from "../chat.ts";
+import { color, syntaxStyleOf } from "./theme.ts";
+
+const DETAIL_LINES = 20;
+
+const hunksOf = ({ path, oldText, newText }: FileChange) => structuredPatch(path, path, oldText, newText, undefined, undefined, { context: 2 }).hunks;
+
+// Agents name files in full; inside the project the short path is easier to read.
+const shorten = (text: string, cwd: string) => text.replaceAll(`${cwd}/`, "");
+
+// Without line numbers: agents often send only the edited piece of a file, so the numbers would be wrong.
+export function Diff({ change, maxLines = Infinity }: { change: FileChange; maxLines?: number }) {
+  const lines = hunksOf(change).flatMap((hunk, index) => (index > 0 ? ["  ⋯", ...hunk.lines] : hunk.lines));
+  return (
+    <box flexDirection="column" flexShrink={0}>
+      {lines.slice(0, maxLines).map((line, index) => {
+        const isAdded = line.startsWith("+");
+        const isRemoved = line.startsWith("-");
+        return (
+          <text key={index} width="100%" fg={isAdded || isRemoved ? color.text : color.muted} bg={isAdded ? color.addedBackground : isRemoved ? color.removedBackground : undefined}>
+            <span fg={isAdded ? color.added : color.removed}>{line[0]}</span> {line.slice(1)}
+          </text>
+        );
+      })}
+      {lines.length > maxLines && <text fg={color.faint}>{lines.length - maxLines} more lines</text>}
+    </box>
+  );
+}
+
+function Tool({ part, cwd, showDetails }: { part: Part; cwd: string; showDetails: boolean }) {
+  const mark = part.status === "failed" ? "✗" : part.status === "running" ? "◌" : "·";
+  const output = part.output?.trimEnd().split("\n") ?? [];
+
+  return (
+    <box flexDirection="column" flexShrink={0}>
+      {part.changes ? (
+        part.changes.map((change, index) => {
+          const lines = hunksOf(change).flatMap((hunk) => hunk.lines);
+          return (
+            <box key={index} flexDirection="column" border borderColor={color.border} paddingX={1} flexShrink={0}>
+              <text fg={color.muted} wrapMode="none" truncate>
+                {part.status === "failed" && <span fg={color.accent}>✗ </span>}
+                {shorten(change.path, cwd)}
+                <span fg={color.added}> +{lines.filter((line) => line.startsWith("+")).length}</span>
+                <span fg={color.removed}> -{lines.filter((line) => line.startsWith("-")).length}</span>
+              </text>
+              {showDetails && <Diff change={change} maxLines={DETAIL_LINES} />}
+            </box>
+          );
+        })
+      ) : (
+        <text fg={part.status === "failed" ? color.accent : color.faint} wrapMode="none" truncate paddingLeft={2}>
+          {mark} {shorten(part.text, cwd).replaceAll("\n", " ")}
+        </text>
+      )}
+      {showDetails && !part.changes && output[0] && (
+        <box border={["left"]} borderColor={color.border} marginLeft={2} paddingLeft={1} flexShrink={0}>
+          <text fg={color.faint}>
+            {output.slice(0, DETAIL_LINES).join("\n")}
+            {output.length > DETAIL_LINES && `\n${output.length - DETAIL_LINES} more lines`}
+          </text>
+        </box>
+      )}
+    </box>
+  );
+}
+
+// Memoized because every streamed word changes the chat state, and a long conversation has hundreds of parts.
+export const TranscriptPart = memo(function TranscriptPart({
+  part,
+  previous,
+  cwd,
+  showDetails,
+  isStreaming,
+}: {
+  part: Part;
+  previous: Part | undefined;
+  cwd: string;
+  showDetails: boolean;
+  isStreaming: boolean;
+}) {
+  const syntaxStyle = syntaxStyleOf(useRenderer());
+
+  if (part.kind === "notice" || part.kind === "error") {
+    return (
+      <text marginTop={1} fg={part.kind === "error" ? color.accent : color.faint} flexShrink={0}>
+        {part.text}
+      </text>
+    );
+  }
+  if (part.author === "user") {
+    return (
+      <box flexDirection="row" marginTop={previous ? 2 : 0} flexShrink={0}>
+        <text width={2} flexShrink={0} fg={color.accent}>
+          →
+        </text>
+        <text flexShrink={1} fg={color.text}>
+          <strong>{part.text}</strong>
+        </text>
+      </box>
+    );
+  }
+
+  const isNewAuthor = previous?.author !== part.author;
+  // Tools in a row read as one list; text gets air around it.
+  const isToolRow = part.kind === "tool" && !part.changes && previous?.kind === "tool" && !previous.changes;
+  return (
+    <box flexDirection="column" flexShrink={0} marginTop={isToolRow && !isNewAuthor ? 0 : 1}>
+      {isNewAuthor && (
+        <text fg={color.muted} marginBottom={1}>
+          ⬢ {part.author}
+        </text>
+      )}
+      {part.kind === "tool" ? (
+        <Tool part={part} cwd={cwd} showDetails={showDetails} />
+      ) : (
+        <markdown content={part.text} streaming={isStreaming} syntaxStyle={syntaxStyle} fg={color.text} tableOptions={{ borderColor: color.border }} />
+      )}
+    </box>
+  );
+});

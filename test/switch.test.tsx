@@ -1,0 +1,306 @@
+// Drives the TUI against the real Claude Code, Codex and OpenCode binaries and a fake API: the point is
+// what each agent's model request contains after a switch, which a mocked agent could not show.
+import { testRender } from "@opentui/react/test-utils";
+import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
+
+const root = realpathSync(mkdtempSync(join(tmpdir(), "fes-test-")));
+const cwd = join(root, "project");
+const bin = join(root, "bin");
+// Stands in for the user's installed agents: their homes, and a PATH with the binaries.
+const homes = { claude: join(root, "installed-claude"), codex: join(root, "installed-codex"), opencode: join(root, "config/opencode") };
+const hasOpenCode = Bun.which("opencode") !== null;
+
+for (const key of Object.keys(process.env)) if (/^(CLAUDE|ANTHROPIC|OPENAI|CODEX)/.test(key)) delete process.env[key];
+Object.assign(process.env, {
+  FES_HOME: root,
+  CLAUDE_CONFIG_DIR: homes.claude,
+  CODEX_HOME: homes.codex,
+  XDG_CONFIG_HOME: join(root, "config"),
+  XDG_DATA_HOME: join(root, "data"),
+  OPENAI_API_KEY: "shell-key",
+  PATH: `${bin}:${process.env.PATH}`,
+});
+
+// Bun.which looks at the PATH the process started with, not at the one set above.
+const which = Bun.which;
+Bun.which = (command) => which(command, { PATH: process.env.PATH });
+
+const requests: { key: string; model: string; body: string }[] = [];
+let rejectEncryptedFor = "";
+
+const sse = (events: { type?: string; [field: string]: unknown }[]) =>
+  new Response(events.map((event) => `${event.type ? `event: ${event.type}\n` : ""}data: ${JSON.stringify(event)}\n\n`).join("") + "data: [DONE]\n\n", {
+    headers: { "content-type": "text/event-stream" },
+  });
+
+const CLAUDE_TOOLS: Record<string, { name: string; input: unknown }> = {
+  "CREATE-FILE": { name: "Write", input: { file_path: join(cwd, "note.txt"), content: "hi\n" } },
+  "ASK-ME": {
+    name: "AskUserQuestion",
+    input: { questions: [{ question: "Which color?", header: "Color", multiSelect: false, options: [{ label: "Red", description: "warm" }, { label: "Blue", description: "cold" }] }] },
+  },
+};
+
+const api = Bun.serve({
+  port: 0,
+  async fetch(request) {
+    const { pathname } = new URL(request.url);
+    // Codex tries a WebSocket first and falls back to HTTP on this status.
+    if (request.method === "GET") return new Response(null, { status: 426 });
+    const body = JSON.parse((await request.text()) || "{}");
+    const key = request.headers.get("x-api-key") ?? request.headers.get("authorization")?.replace("Bearer ", "") ?? "";
+    const reply = `reply ${requests.length + 1}`;
+
+    if (pathname.endsWith("/messages")) {
+      // Title generation and similar side requests carry no tools.
+      if (body.tools?.length) requests.push({ key, model: body.model, body: JSON.stringify(body.messages) });
+      const last = JSON.stringify(body.messages.findLast((message: { role: string }) => message.role === "user"));
+      const tool = last.includes("tool_result") ? undefined : Object.entries(CLAUDE_TOOLS).find(([word]) => last.includes(word))?.[1];
+      const message = { id: `msg_${requests.length}`, type: "message", role: "assistant", model: body.model, usage: { input_tokens: 1, output_tokens: 1 } };
+      if (!body.stream) return Response.json({ ...message, content: [{ type: "text", text: reply }], stop_reason: "end_turn", stop_sequence: null });
+      return sse([
+        { type: "message_start", message: { ...message, content: [], stop_reason: null, stop_sequence: null } },
+        { type: "content_block_start", index: 0, content_block: tool ? { type: "tool_use", id: `toolu_${requests.length}`, name: tool.name, input: {} } : { type: "text", text: "" } },
+        { type: "content_block_delta", index: 0, delta: tool ? { type: "input_json_delta", partial_json: JSON.stringify(tool.input) } : { type: "text_delta", text: reply } },
+        { type: "content_block_stop", index: 0 },
+        { type: "message_delta", delta: { stop_reason: tool ? "tool_use" : "end_turn", stop_sequence: null }, usage: { output_tokens: 1 } },
+        { type: "message_stop" },
+      ]);
+    }
+
+    if (pathname.endsWith("/responses")) {
+      const input = JSON.stringify(body.input);
+      if (!input.includes("focus only on creating a title")) requests.push({ key, model: body.model, body: input });
+      if (key === rejectEncryptedFor && !input.includes("<conversation_history>")) {
+        return Response.json({ error: { code: "invalid_encrypted_content", message: "The encrypted content could not be verified." } }, { status: 400 });
+      }
+      return sse([
+        { type: "response.created", response: { id: "r1" } },
+        { type: "response.output_item.done", item: { type: "message", role: "assistant", id: "m1", content: [{ type: "output_text", text: reply }] } },
+        { type: "response.completed", response: { id: "r1", usage: { input_tokens: 1, input_tokens_details: null, output_tokens: 1, output_tokens_details: null, total_tokens: 2 } } },
+      ]);
+    }
+
+    if (pathname.endsWith("/chat/completions")) {
+      if (body.tools?.length) requests.push({ key, model: body.model, body: JSON.stringify(body.messages) });
+      const chunk = { id: "c1", object: "chat.completion.chunk" };
+      return sse([
+        { ...chunk, choices: [{ index: 0, delta: { role: "assistant", content: reply } }] },
+        { ...chunk, choices: [{ index: 0, delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } },
+      ]);
+    }
+
+    return Response.json({ data: [], models: [] });
+  },
+});
+
+let closeOpenChat: (() => Promise<void>) | undefined;
+
+async function startFes(options: { continue?: boolean; profile?: string } = {}) {
+  const { createConversation, listRecentConversations } = await import("../src/db.ts");
+  const { Chat } = await import("../src/chat.ts");
+  const { App } = await import("../src/tui/app.tsx");
+  const conversation = options.continue ? listRecentConversations(cwd)[0]! : createConversation(cwd, options.profile ?? "claude");
+  const tui = await testRender(<App initial={new Chat(conversation)} onExit={(chat) => chat.close()} />, { width: 100, height: 40, kittyKeyboard: true });
+
+  // The app updates on its own while an agent answers, which React reports as a mistake in test mode.
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false;
+
+  const waitFor = async (text: string, isGone = false) => {
+    for (let waited = 0; ; waited += 50) {
+      await tui.renderOnce();
+      const frame = tui.captureCharFrame();
+      if (frame.includes(text) !== isGone) return frame;
+      if (waited > 15_000) throw new Error(`Waited for ${isGone ? "no " : ""}"${text}" in:\n${frame}`);
+      await Bun.sleep(50);
+    }
+  };
+  const type = async (text: string) => {
+    await tui.mockInput.typeText(text);
+    tui.mockInput.pressEnter();
+    await tui.renderOnce();
+  };
+  // Sends a message and waits for the reply to it.
+  const ask = async (text: string) => {
+    const count = requests.length;
+    await type(text);
+    await waitFor(`reply ${count + 1}`);
+    return waitFor("Working", true);
+  };
+  const use = async (name: string) => {
+    await type("/use");
+    await waitFor("type to filter");
+    await type(name);
+    await waitFor(`Opening ${name}`);
+    return waitFor("Opening", true);
+  };
+
+  closeOpenChat = async () => {
+    tui.mockInput.pressCtrlC();
+    await Bun.sleep(1500);
+    tui.renderer.destroy();
+    closeOpenChat = undefined;
+  };
+  await waitFor("Opening", true);
+  return { tui, waitFor, type, ask, use, exit: closeOpenChat };
+}
+
+beforeAll(async () => {
+  mkdirSync(cwd);
+  mkdirSync(bin);
+  symlinkSync(Bun.resolveSync(`@anthropic-ai/claude-agent-sdk-${process.platform}-${process.arch}/claude`, import.meta.dir), join(bin, "claude"));
+  symlinkSync(Bun.resolveSync("@openai/codex/bin/codex.js", import.meta.dir), join(bin, "codex"));
+  expect(homedir()).not.toBe(root);
+
+  const { createAccountHome } = await import("../src/agents.ts");
+  const { db } = await import("../src/db.ts");
+  for (const agent of ["claude", "codex", "opencode"]) db.query("INSERT INTO profiles VALUES (?, ?)").run(agent, agent);
+  for (const agent of ["claude", "codex"] as const) {
+    createAccountHome({ name: `${agent}-2`, agent });
+    db.query("INSERT INTO profiles VALUES (?, ?)").run(`${agent}-2`, agent);
+    for (const [name, home] of [[agent, homes[agent]], [`${agent}-2`, join(root, "profiles", `${agent}-2`)]] as const) {
+      mkdirSync(home, { recursive: true });
+      if (agent === "claude") {
+        const env = { ANTHROPIC_API_KEY: `key-${name}`, ANTHROPIC_BASE_URL: api.url.origin, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" };
+        writeFileSync(join(home, "settings.json"), JSON.stringify({ permissions: { defaultMode: "default" }, env }));
+      } else {
+        writeFileSync(join(home, "auth.json"), JSON.stringify({ auth_mode: "apikey", OPENAI_API_KEY: `key-${name}` }));
+        writeFileSync(join(home, "config.toml"), `openai_base_url = "${api.url.origin}/v1"\n`);
+      }
+    }
+  }
+  mkdirSync(homes.opencode, { recursive: true });
+  const models = { m1: { name: "Mock One" } };
+  const provider = { mock: { npm: "@ai-sdk/openai-compatible", name: "Mock", options: { baseURL: `${api.url.origin}/v1`, apiKey: "key-opencode" }, models } };
+  writeFileSync(join(homes.opencode, "opencode.json"), JSON.stringify({ provider, model: "mock/m1" }));
+});
+
+afterEach(() => closeOpenChat?.());
+afterAll(() => {
+  api.stop(true);
+  rmSync(root, { recursive: true, force: true });
+});
+
+test("the conversation survives account and agent switches", async () => {
+  let fes = await startFes();
+  await fes.ask("the secret word is BLUE-CAT");
+  expect(requests.at(-1)!.key).toBe("key-claude");
+
+  // Same agent, other account: the native session goes on, nothing is handed over as text.
+  await fes.use("claude-2");
+  await fes.ask("second question");
+  expect(requests.at(-1)!.key).toBe("key-claude-2");
+  expect(requests.at(-1)!.body).toContain("BLUE-CAT");
+  expect(requests.at(-1)!.body).not.toContain("<conversation_history>");
+
+  // Other agent: gets everything it has not seen.
+  await fes.use("codex");
+  expect(await fes.ask("third question")).toContain("codex caught up on the conversation");
+  expect(requests.at(-1)!.key).toBe("key-codex");
+  expect(requests.at(-1)!.body).toContain("BLUE-CAT");
+
+  await fes.use("codex-2");
+  await fes.ask("fourth question");
+  expect(requests.at(-1)!.key).toBe("key-codex-2");
+  expect(requests.at(-1)!.body).toContain("third question");
+
+  // Back to Claude: only what was written while it was away.
+  await fes.use("claude");
+  await fes.ask("fifth question");
+  expect(requests.at(-1)!.body).toContain("fourth question");
+  expect(requests.at(-1)!.body.split("second question")).toHaveLength(2);
+  await fes.exit();
+
+  // After a restart the conversation is still there.
+  fes = await startFes({ continue: true });
+  expect(await fes.waitFor("fifth question")).toContain("reply");
+  await fes.ask("sixth question");
+  expect(requests.at(-1)!.body).toContain("fifth question");
+  expect(requests.at(-1)!.body.split("fourth question")).toHaveLength(2);
+}, 60_000);
+
+test("a message waits for the agent that was chosen last", async () => {
+  const fes = await startFes();
+  const count = requests.length;
+  fes.tui.mockInput.pressTab();
+  // Long enough for claude-2 to start opening.
+  await Bun.sleep(600);
+  fes.tui.mockInput.pressTab();
+  await fes.type("who are you?");
+  await fes.waitFor(`reply ${count + 1}`);
+  expect(requests.slice(count).map(({ key }) => key)).toEqual(["key-codex"]);
+}, 60_000);
+
+test.skipIf(!hasOpenCode)("opencode joins the same conversation", async () => {
+  const fes = await startFes();
+  await fes.ask("the secret word is GREEN-FOX");
+  await fes.use("opencode");
+  await fes.ask("which word?");
+  expect(requests.at(-1)!.key).toBe("key-opencode");
+  expect(requests.at(-1)!.body).toContain("GREEN-FOX");
+
+  await fes.use("claude");
+  await fes.ask("thanks");
+  expect(requests.at(-1)!.body).toContain("which word?");
+}, 60_000);
+
+test("an edit waits for permission and the next agent hears about it", async () => {
+  const fes = await startFes();
+  await fes.type("CREATE-FILE please");
+  await fes.waitFor("Allow this?");
+  expect(existsSync(join(cwd, "note.txt"))).toBe(false);
+  // An enter that was already on its way to the input does not approve anything.
+  fes.tui.mockInput.pressEnter();
+  await Bun.sleep(600);
+  await fes.waitFor("Allow this?");
+  fes.tui.mockInput.pressEnter();
+  await fes.waitFor("1 file edited");
+  expect(existsSync(join(cwd, "note.txt"))).toBe(true);
+  await fes.waitFor("Working", true);
+
+  await fes.use("codex");
+  await fes.ask("what happened?");
+  expect(requests.at(-1)!.body).toContain("note.txt");
+}, 60_000);
+
+test("claude can ask the user a question", async () => {
+  const fes = await startFes();
+  await fes.type("ASK-ME something");
+  await fes.waitFor("Which color?");
+  fes.tui.mockInput.pressArrow("down");
+  fes.tui.mockInput.pressEnter();
+  await fes.waitFor("Waiting for you", true);
+  await fes.waitFor("Working", true);
+  expect(requests.at(-1)!.body).toContain("Blue");
+}, 60_000);
+
+test("the chosen model is used and survives a switch", async () => {
+  const fes = await startFes();
+  await fes.tui.mockInput.typeText("/");
+  await fes.waitFor("/effort");
+  // Typed faster than the screen updates, the list still has to follow.
+  await fes.type("model");
+  await fes.waitFor("type to filter");
+  await fes.type("fable");
+  await fes.waitFor("type to filter", true);
+  await fes.ask("hello");
+  expect(requests.at(-1)!.model).toContain("fable");
+
+  await fes.use("claude-2");
+  await fes.ask("hello again");
+  expect(requests.at(-1)!.model).toContain("fable");
+}, 60_000);
+
+test("codex continues from the history when it cannot read the other account's session", async () => {
+  const fes = await startFes({ profile: "codex" });
+  await fes.ask("the secret word is RED-DOG");
+  await fes.use("codex-2");
+  rejectEncryptedFor = "key-codex-2";
+  await fes.type("go on");
+  await fes.waitFor("cannot read the other account's session");
+  await fes.waitFor("Working", true);
+  expect(requests.at(-1)!.body).toContain("RED-DOG");
+}, 60_000);
