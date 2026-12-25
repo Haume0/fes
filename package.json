@@ -1,0 +1,23 @@
+{
+  "name": "fes",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "fes": "src/main.ts"
+  },
+  "scripts": {
+    "fes": "bun src/main.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "@agentclientprotocol/claude-agent-acp": "0.119.2",
+    "@agentclientprotocol/codex-acp": "2.18.0",
+    "@agentclientprotocol/sdk": "2.16.1"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.5.0",
+    "typescript": "^7.1.2"
+  }
+}
