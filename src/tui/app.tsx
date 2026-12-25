@@ -7,6 +7,7 @@ import { Chat } from "../chat.ts";
 import type { ChatState } from "../chat.ts";
 import { createConversation, listProfiles, listRecentConversations } from "../db.ts";
 import type { Conversation, Profile } from "../db.ts";
+import { Header } from "./header.tsx";
 import { Home, timeAgo } from "./home.tsx";
 import { List } from "./list.tsx";
 import type { ListItem } from "./list.tsx";
@@ -50,6 +51,8 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
   const isWorking = state.turnStartedAt !== undefined;
   const isOpened = state.opened.name === state.profile.name;
   const mode = isOpened && settingName(state.options, "mode");
+  const model = [settingName(state.options, "model"), settingName(state.options, "thought_level")].filter(Boolean).join(" · ");
+  const session = !isOpened ? "opens when you type" : state.connection === "open" ? model : state.connection === "opening" ? "opening…" : "not connected";
 
   function openConversation(conversation: Conversation) {
     void chat.close();
@@ -122,7 +125,8 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
   return (
     <box flexDirection="column" width="100%" height="100%" paddingX={2} paddingTop={1}>
       <scrollbox ref={transcript} flexGrow={1} stickyScroll stickyStart="bottom" scrollbarOptions={{ visible: false }} contentOptions={{ flexDirection: "column" }}>
-        {state.parts.length === 0 && <Home cwd={cwd} rows={Math.min(8, height - 18)} agents={<Agents chat={chat} profiles={profiles} current={state.profile} />} />}
+        <Header profile={state.profile} session={session} cwd={cwd} />
+        {state.parts.length === 0 && <Home cwd={cwd} rows={Math.min(8, height - 22)} agents={<Agents chat={chat} profiles={profiles} current={state.profile} />} />}
         {state.parts.map((part, index) => (
           <TranscriptPart
             key={index}

@@ -17,12 +17,7 @@ export function Home({ cwd, rows, agents }: { cwd: string; rows: number; agents:
 
   return (
     <box flexDirection="column" flexShrink={0}>
-      <text fg={color.text}>
-        <strong>f e s</strong>
-      </text>
-      <text fg={color.faint}>give your agent a fes</text>
-
-      <box border={["top", "bottom"]} borderColor={color.border} flexDirection="row" flexWrap="wrap" columnGap={4} marginTop={1}>
+      <box border={["top", "bottom"]} borderColor={color.border} flexDirection="row" flexWrap="wrap" columnGap={4}>
         {agents}
       </box>
 
