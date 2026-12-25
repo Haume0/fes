@@ -111,12 +111,12 @@ export const deleteConversation = db.transaction((id: number) => {
   db.query("DELETE FROM messages WHERE conversation_id = ?").run(id);
 });
 
-// An agent that was uninstalled keeps its row for the old conversations but cannot be chosen.
+// An agent that was uninstalled keeps its rows for the old conversations but cannot be chosen.
 export const listProfiles = () =>
   db
     .query<Profile, []>("SELECT * FROM profiles ORDER BY name")
     .all()
-    .filter(({ name, agent }) => name !== agent || Bun.which(agent));
+    .filter(({ agent }) => Bun.which(agent));
 
 // Adding a profile that exists is how an account logs in again, so a duplicate is not an error.
 export const addProfile = ({ name, agent }: Profile) => db.query("INSERT OR IGNORE INTO profiles (name, agent) VALUES (?, ?)").run(name, agent);

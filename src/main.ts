@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
-import { AGENTS, startLogin } from "./agents.ts";
+import packageJson from "../package.json";
+import { AGENTS, installAdapter, startLogin } from "./agents.ts";
 import type { Account } from "./agents.ts";
 import { addProfile, createConversation, db, listProfiles, listRecentConversations } from "./db.ts";
 import type { Conversation } from "./db.ts";
@@ -7,20 +8,55 @@ import type { Conversation } from "./db.ts";
 const USAGE = `fes                       start a conversation in this folder
 fes --continue            continue the last conversation in this folder
 fes profile add <name>    log in to an extra account, e.g. claude-2 or codex-2
-fes profile list          list installed agents and extra accounts`;
+fes profile list          list installed agents and extra accounts
+fes --version             show the version`;
 
 const args = process.argv.slice(2);
+const command = args.join(" ");
+
+if (command === "--version" || command === "-v") {
+  console.log(packageJson.version);
+  process.exit(0);
+}
+
+const isAddingProfile = args[0] === "profile" && args[1] === "add";
+if (!isAddingProfile && !["", "--continue", "profile list"].includes(command)) {
+  console.log(USAGE);
+  process.exit(command === "--help" || command === "-h" ? 0 : 1);
+}
 
 // The installed agents work without any setup; "fes profile add" is only for more accounts.
 for (const agent of Object.keys(AGENTS) as (keyof typeof AGENTS)[]) {
   if (Bun.which(agent)) addProfile({ name: agent, agent });
 }
 
-if (args[0] === "profile" && args[1] === "add") {
+const profiles = listProfiles();
+if (!profiles[0]) {
+  console.error("Fes found no agent. Install Claude Code, Codex or OpenCode first.");
+  process.exit(1);
+}
+
+if (command === "profile list") {
+  console.log(profiles.map((profile) => profile.name).join("\n"));
+  process.exit(0);
+}
+
+try {
+  for (const agent of ["claude", "codex"] as const) if (Bun.which(agent)) await installAdapter(agent);
+} catch (error) {
+  console.error((error as Error).message);
+  process.exit(1);
+}
+
+if (isAddingProfile) {
   const name = args[2] ?? "";
   const agent = name.match(/^(claude|codex)-[a-z0-9-]+$/)?.[1] as Account["agent"] | undefined;
   if (!agent) {
     console.error("Extra accounts are named after the agent: claude-2, claude-work, codex-2");
+    process.exit(1);
+  }
+  if (!Bun.which(agent)) {
+    console.error(`Install ${agent} first; the account uses it.`);
     process.exit(1);
   }
 
@@ -31,22 +67,6 @@ if (args[0] === "profile" && args[1] === "add") {
   addProfile({ name, agent });
   console.log(`${name} is ready.`);
   process.exit(0);
-}
-
-const profiles = listProfiles();
-if (!profiles[0]) {
-  console.error("Fes found no agent. Install Claude Code, Codex or OpenCode first.");
-  process.exit(1);
-}
-
-if (args[0] === "profile" && args[1] === "list") {
-  console.log(profiles.map((profile) => profile.name).join("\n"));
-  process.exit(0);
-}
-
-if (args.length > 0 && args[0] !== "--continue") {
-  console.log(USAGE);
-  process.exit(args[0] === "--help" ? 0 : 1);
 }
 
 if (!process.stdin.isTTY || !process.stdout.isTTY) {

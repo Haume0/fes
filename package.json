@@ -1,10 +1,32 @@
 {
-  "name": "fes",
-  "version": "0.0.0",
-  "private": true,
+  "name": "fes-agent",
+  "version": "0.1.0",
+  "description": "One conversation in your terminal, with Claude Code, Codex or OpenCode and any of your accounts.",
+  "keywords": [
+    "claude-code",
+    "codex",
+    "opencode",
+    "coding-agent",
+    "tui",
+    "terminal",
+    "acp"
+  ],
+  "homepage": "https://github.com/Haume0/fes#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Haume0/fes.git"
+  },
+  "license": "MIT",
   "type": "module",
   "bin": {
     "fes": "src/main.ts"
+  },
+  "files": [
+    "src",
+    "tsconfig.json"
+  ],
+  "engines": {
+    "bun": ">=1.3.14"
   },
   "scripts": {
     "fes": "bun src/main.ts",
@@ -12,8 +34,6 @@
     "test": "bun test"
   },
   "dependencies": {
-    "@agentclientprotocol/claude-agent-acp": "0.119.2",
-    "@agentclientprotocol/codex-acp": "2.18.0",
     "@agentclientprotocol/sdk": "2.16.1",
     "@opentui/core": "0.9.19",
     "@opentui/react": "0.9.19",
@@ -21,6 +41,8 @@
     "react": "19.3.1"
   },
   "devDependencies": {
+    "@agentclientprotocol/claude-agent-acp": "0.119.2",
+    "@agentclientprotocol/codex-acp": "2.18.0",
     "@types/bun": "^1.5.0",
     "@types/react": "19.3.4",
     "typescript": "^7.1.2"

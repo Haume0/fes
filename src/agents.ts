@@ -9,25 +9,52 @@ import type {
   RequestPermissionResponse,
   SessionUpdate,
 } from "@agentclientprotocol/sdk/unstable";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync, symlinkSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import packageJson from "../package.json";
 import type { Profile } from "./db.ts";
 
 export const FES_HOME = process.env.FES_HOME ?? join(homedir(), ".fes");
 
-const adapter = (name: string) => [
-  process.execPath,
-  join(dirname(Bun.resolveSync(`@agentclientprotocol/${name}/package.json`, import.meta.dir)), "dist/index.js"),
-];
+const ADAPTERS = { claude: "@agentclientprotocol/claude-agent-acp", codex: "@agentclientprotocol/codex-acp" } as const;
+const adapterHome = (agent: keyof typeof ADAPTERS) => join(FES_HOME, "adapters", `${agent}-${packageJson.devDependencies[ADAPTERS[agent]]}`);
+
+function adapterFile(agent: keyof typeof ADAPTERS) {
+  const file = join("node_modules", ADAPTERS[agent], "dist/index.js");
+  // A clone of the repository has the adapters among its own packages.
+  const own = join(import.meta.dir, "..", file);
+  return existsSync(own) ? own : join(adapterHome(agent), file);
+}
 
 // Claude Code and Codex speak ACP through an adapter that runs the installed CLI; OpenCode speaks it itself.
 export const AGENTS = {
-  claude: { command: adapter("claude-agent-acp") },
-  codex: { command: adapter("codex-acp") },
+  claude: { command: [process.execPath, adapterFile("claude")] },
+  codex: { command: [process.execPath, adapterFile("codex")] },
   opencode: { command: ["opencode", "acp"] },
 };
+
+// The adapters are not dependencies of the package: each brings its own copy of the agent as an optional package, over
+// 700 MB that Fes never runs, and only the one who installs can leave those out.
+export async function installAdapter(agent: keyof typeof ADAPTERS) {
+  if (existsSync(adapterFile(agent))) return;
+  console.log(`Setting up ${agent} for the first time…`);
+  mkdirSync(join(FES_HOME, "adapters"), { recursive: true });
+  // Moved into place when it is complete, so that an interrupted download starts over the next time.
+  const download = mkdtempSync(join(FES_HOME, "adapters", "download-"));
+  try {
+    // Without a package.json here, bun would add the adapter to a project in a folder above.
+    writeFileSync(join(download, "package.json"), "{}");
+    const name = `${ADAPTERS[agent]}@${packageJson.devDependencies[ADAPTERS[agent]]}`;
+    const bun = Bun.spawn([process.execPath, "add", "--omit=optional", name], { cwd: download, stdout: "ignore", stderr: "pipe" });
+    const output = await new Response(bun.stderr).text();
+    if ((await bun.exited) !== 0) throw new Error(`The adapter for ${agent} could not be downloaded:\n${output.trim()}`);
+    // Another Fes that started at the same moment can be first.
+    if (!existsSync(adapterHome(agent))) renameSync(download, adapterHome(agent));
+  } finally {
+    rmSync(download, { recursive: true, force: true });
+  }
+}
 
 // Agents whose login lives in a folder of its own, which is what makes a second account possible.
 const ACCOUNTS = {
@@ -57,7 +84,6 @@ const accountHome = (name: string) => join(FES_HOME, "profiles", name);
 function profileEnv({ name, agent }: Profile) {
   const env: Record<string, string | undefined> = {
     ...process.env,
-    // Use the agent the user already has; without one the adapters run their own copy.
     CLAUDE_CODE_EXECUTABLE: Bun.which("claude") ?? undefined,
     CODEX_PATH: Bun.which("codex") ?? undefined,
   };

@@ -4,8 +4,6 @@
   "workspaces": {
     "": {
       "dependencies": {
-        "@agentclientprotocol/claude-agent-acp": "0.119.2",
-        "@agentclientprotocol/codex-acp": "2.18.0",
         "@agentclientprotocol/sdk": "2.16.1",
         "@opentui/core": "0.9.19",
         "@opentui/react": "0.9.19",
@@ -13,6 +11,8 @@
         "react": "19.3.1",
       },
       "devDependencies": {
+        "@agentclientprotocol/claude-agent-acp": "0.119.2",
+        "@agentclientprotocol/codex-acp": "2.18.0",
         "@types/bun": "^1.5.0",
         "@types/react": "19.3.4",
         "typescript": "^7.1.2",

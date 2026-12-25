@@ -32,13 +32,8 @@ You need [Bun](https://bun.sh) and at least one of these agents, installed and l
 - Codex 0.166 or newer
 - OpenCode
 
-Fes is not on npm yet, so it runs from this repository:
-
 ```bash
-git clone https://github.com/Haume0/fes.git
-cd fes
-bun install
-bun link
+bun add -g fes-agent
 ```
 
 Then start it in the folder you want to work in:
@@ -48,6 +43,8 @@ fes
 ```
 
 `fes --continue` opens the last conversation in that folder again.
+
+The first start downloads the adapters that connect Fes to Claude Code and Codex, about 100 MB, into `~/.fes`.
 
 > [!NOTE]
 > Fes is at an early stage. It is used on Windows and tested on Linux; nobody has tried it on macOS yet.
@@ -129,6 +126,10 @@ You can keep typing while the agent works. Messages and `!` commands wait until 
 ## Development
 
 ```bash
+git clone https://github.com/Haume0/fes.git
+cd fes
+bun install
+bun link            # makes `fes` run this folder
 bun run typecheck
 bun test
 ```
