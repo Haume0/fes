@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/fes.png" width="216" alt="A red fez drawn with the shade blocks of a terminal">
+  <img src="docs/fes.png" width="200" alt="A red fez, tilted, that dissolves into dither pixels">
 </p>
 
 <h1 align="center">Fes</h1>
