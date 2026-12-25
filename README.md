@@ -24,8 +24,8 @@ Fes uses the installed agents with their own login and settings. `fes --continue
 | `ctrl+v` | paste an image; dragging an image file into the terminal works too |
 | `↑` | earlier messages in this folder, or the last queued one to edit it |
 | `↓` | review the changes that are not committed, file by file |
-| `tab` | choose the next agent or account; it opens when you start typing |
-| `/use codex` | go straight to one, or click its name |
+| `tab` `tab` | choose the agent or account, or add an account |
+| `/use codex` | go straight to one |
 | `/model`, `/effort`, `/permissions` | the agent's own settings; `/model fable` picks directly |
 | `shift+tab` | change the mode, without the ones that never ask |
 | `/resume`, `/clear` | open an earlier conversation, start a new one |
@@ -37,15 +37,15 @@ Fes uses the installed agents with their own login and settings. `fes --continue
 
 A message or `!` command sent while the agent works waits until it finishes.
 
-Next to each agent is how much of its limit is used, such as `5h 71% · 7d 9%`. `/use` also shows when a limit resets. Only a running agent reports this, so for the others Fes shows the last known state. When a limit is reached, Fes asks whether to continue with another agent or account; it never switches on its own.
+Next to the input is how much of the limit is used, such as `5h 71% · 7d 9%`. The list of agents shows it for all of them, and when it resets. Only a running agent reports this, so for the others Fes shows the last known state. When a limit is reached, Fes asks whether to continue with another agent or account; it never switches on its own.
 
 An agent that joins later gets the messages it has not seen as text. That includes which tools ran, but not their full output. A command sent right after a switch goes without them; they follow with the next message.
 
 ## More accounts
 
-`/account` logs in to another Claude Code or Codex account and continues the conversation there. Outside the chat, `fes profile add claude-work` does the same with a name of your choice, and adding an existing one logs in again.
+Press `tab` twice and choose `+ claude account` or `+ codex account` (or `/account`). The login page opens in the browser, and the conversation continues on the new account. `/login` logs in to the current one again. For a name of your choice there is `fes profile add claude-work` outside the chat.
 
-An extra account has its own login and shares everything else with the installed agent: sessions, instructions, settings, skills, plugins and MCP servers. Two exceptions: MCP servers that need a login ask for it once per account, and a Claude Code `settings.json` that contains an API key is not shared, because the key would win over the account's login.
+An extra account has its own login and shares everything else with the installed agent: sessions, instructions, settings, skills, plugins and MCP servers. Two exceptions: MCP servers that need a login ask for it once per account, and a Claude Code `settings.json` that contains an API key is not shared, because the key would win over the account's login. On Windows, files such as `CLAUDE.md` are copied to the account when the original changes, because linking them needs administrator rights.
 
 Conversations, pasted images and extra accounts are stored in `~/.fes`.
 

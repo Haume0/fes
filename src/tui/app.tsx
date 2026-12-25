@@ -1,19 +1,19 @@
 import type { SessionConfigOption, SessionConfigSelectOption } from "@agentclientprotocol/sdk/unstable";
 import type { ScrollBoxRenderable, TextareaRenderable } from "@opentui/core";
-import { useKeyboard, useRenderer, useSelectionHandler, useTerminalDimensions } from "@opentui/react";
+import { flushSync, useKeyboard, useRenderer, useSelectionHandler, useTerminalDimensions } from "@opentui/react";
 import { homedir } from "node:os";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { login } from "../agents.ts";
-import type { ExtraAccount } from "../agents.ts";
+import type { Account } from "../agents.ts";
 import { Chat } from "../chat.ts";
 import type { ChatState } from "../chat.ts";
 import { addProfile, createConversation, listProfiles, listRecentConversations } from "../db.ts";
-import type { Conversation, Limits, Profile } from "../db.ts";
+import type { Conversation } from "../db.ts";
 import { Header } from "./header.tsx";
 import { Home, timeAgo } from "./home.tsx";
 import { describeLimits, shownWindows } from "./limits.ts";
 import { List } from "./list.tsx";
 import type { ListItem } from "./list.tsx";
+import { Login } from "./login.tsx";
 import { Prompt } from "./prompt.tsx";
 import { LimitReached, Permission, Question } from "./requests.tsx";
 import { Review } from "./review.tsx";
@@ -46,7 +46,9 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
   const [picker, setPicker] = useState<{ kind: PickerKind; filter: string }>();
   const [isReviewing, setIsReviewing] = useState(false);
   const [showDetails, setShowDetails] = useState(false);
-  const [isLeaving, setIsLeaving] = useState(false);
+  const [login, setLogin] = useState<Account>();
+  // The key that does something when it is pressed again.
+  const [pressed, setPressed] = useState<"ctrl+c" | "tab">();
   const input = useRef<TextareaRenderable>(null);
   const transcript = useRef<ScrollBoxRenderable>(null);
 
@@ -54,10 +56,9 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
   const { cwd } = chat.conversation;
   const request = state.requests[0];
   const isWorking = state.turnStartedAt !== undefined;
-  const isOpened = state.opened.name === state.profile.name;
-  const mode = isOpened && settingName(state.options, "mode");
+  const mode = settingName(state.options, "mode");
   const model = [settingName(state.options, "model"), settingName(state.options, "thought_level")].filter(Boolean).join(" · ");
-  const session = !isOpened ? "opens when you type" : state.connection === "open" ? model : state.connection === "opening" ? "opening…" : "not connected";
+  const session = state.connection === "open" ? model : state.connection === "opening" ? "opening…" : "not connected";
 
   function openConversation(conversation: Conversation) {
     void chat.close();
@@ -70,6 +71,10 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
     const [, command, argument = ""] = text.match(/^\/(\S+)\s*(.*)$/) ?? [];
     if (command === "exit" || command === "quit") return onExit(chat);
     if (command === "diff") return setIsReviewing(true);
+    if (command === "login") {
+      if (state.profile.agent === "opencode") return chat.notice("Log in with `opencode auth login` in another terminal.");
+      return setLogin(state.profile as Account);
+    }
     if (command === "clear" || command === "new") return openConversation(createConversation(cwd, state.profile.name));
     if (command === "use" || command === "account" || command === "resume" || (command && command in SETTING_COMMANDS)) {
       const kind = command as PickerKind;
@@ -83,23 +88,6 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
     chat.send(text);
   }
 
-  async function addAccount(agent: ExtraAccount["agent"]) {
-    let number = 2;
-    while (profiles.some(({ name }) => name === `${agent}-${number}`)) number++;
-    const account = { name: `${agent}-${number}`, agent };
-
-    await renderer.suspend();
-    console.log(`\nLog in with the account that becomes ${account.name}. ctrl+c goes back to Fes.\n`);
-    const isLoggedIn = await login(account);
-    await renderer.resume();
-    if (!isLoggedIn) return chat.notice(`${account.name} was not added, because the login did not finish.`);
-
-    addProfile(account);
-    setProfiles(listProfiles());
-    chat.use(account);
-    chat.openChosen();
-  }
-
   function changeMode() {
     const option = settingOf(state.options, "mode");
     // A mode that never asks can only be chosen on purpose, with /permissions.
@@ -108,11 +96,18 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
     if (option && next) void chat.setOption(option.id, next.value);
   }
 
+  function finishLogin(account: Account) {
+    setLogin(undefined);
+    addProfile(account);
+    setProfiles(listProfiles());
+    chat.use(account, true);
+  }
+
   useEffect(() => {
-    if (!isLeaving) return;
-    const timer = setTimeout(() => setIsLeaving(false), 2000);
+    if (!pressed) return;
+    const timer = setTimeout(() => setPressed(undefined), 2000);
     return () => clearTimeout(timer);
-  }, [isLeaving]);
+  }, [pressed]);
 
   useKeyboard((key) => {
     // The review has its own keys; esc there must not stop the agent behind it.
@@ -122,32 +117,34 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
     }
     if (key.ctrl && key.name === "c") {
       key.preventDefault();
-      if (picker) setPicker(undefined);
+      if (login) setLogin(undefined);
+      else if (picker) setPicker(undefined);
       else if (isWorking) chat.stop();
       else if (input.current?.plainText) input.current.setText("");
-      else if (isLeaving) onExit(chat);
-      else setIsLeaving(true);
+      else if (pressed === "ctrl+c") onExit(chat);
+      else setPressed("ctrl+c");
     } else if (key.ctrl && key.name === "o") {
       key.preventDefault();
       setShowDetails(!showDetails);
     } else if ((key.name === "pageup" || key.name === "pagedown") && request?.kind !== "permission") {
       key.preventDefault();
       transcript.current?.scrollBy(key.name === "pageup" ? -0.5 : 0.5, "viewport");
-    } else if (key.name === "tab" && key.shift && !picker && !request) {
+    } else if (key.name === "tab" && key.shift && !picker && !request && !login) {
       key.preventDefault();
-      if (isOpened) changeMode();
-      else chat.openChosen();
-    } else if (key.name === "escape" && request?.kind === "permission") {
+      changeMode();
+    } else if (key.name === "escape" && request?.kind === "permission" && !login) {
       chat.stop();
     }
   });
 
+  function copy(text: string) {
+    if (process.platform === "darwin") Bun.spawn(["pbcopy"], { stdin: new Blob([text]) });
+    else renderer.copyToClipboardOSC52(text);
+  }
   // Fes takes over the mouse for scrolling, so selecting text has to copy it here.
   useSelectionHandler((selection) => {
     const text = selection.getSelectedText();
-    if (!text) return;
-    if (process.platform === "darwin") Bun.spawn(["pbcopy"], { stdin: new Blob([text]) });
-    else renderer.copyToClipboardOSC52(text);
+    if (text) copy(text);
   });
 
   return (
@@ -155,7 +152,7 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
       {isReviewing && <Review cwd={cwd} parts={state.parts} waiting={request && state.opened.name} onClose={() => setIsReviewing(false)} />}
       <scrollbox ref={transcript} visible={!isReviewing} flexGrow={1} stickyScroll stickyStart="bottom" scrollbarOptions={{ visible: false }} contentOptions={{ flexDirection: "column" }}>
         <Header profile={state.profile} session={session} cwd={cwd} />
-        {state.parts.length === 0 && <Home cwd={cwd} rows={Math.min(8, height - 22)} agents={<Agents chat={chat} profiles={profiles} current={state.profile} limits={state.limits} />} />}
+        {state.parts.length === 0 && <Home cwd={cwd} rows={Math.min(8, height - 20)} />}
         {state.parts.map((part, index) => (
           <TranscriptPart
             key={index}
@@ -170,33 +167,59 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
 
       {!isReviewing && <Status state={state} />}
 
-      {/* Not even hidden during a review, because their keys would still answer. */}
-      {!isReviewing && request?.kind === "permission" && <Permission key={request.id} {...request} />}
-      {!isReviewing && request?.kind === "question" && <Question key={request.id} {...request} />}
-      {!isReviewing && request?.kind === "limit" && <LimitReached key={request.id} {...request} profiles={profiles} limits={state.limits} />}
-      {!request && picker && (
+      {/* Not even hidden during a review or a login, because their keys would still answer. */}
+      {!isReviewing && !login && request?.kind === "permission" && <Permission key={request.id} {...request} />}
+      {!isReviewing && !login && request?.kind === "question" && <Question key={request.id} {...request} />}
+      {!isReviewing && !login && request?.kind === "limit" && <LimitReached key={request.id} {...request} profiles={profiles} limits={state.limits} />}
+      {login && <Login key={login.name} account={login} onCopy={copy} onDone={() => finishLogin(login)} onClose={() => setLogin(undefined)} />}
+      {!request && !login && picker && (
         <Picker
-          title={picker.kind}
+          title={picker.kind === "use" ? "agent" : picker.kind}
           initialFilter={picker.filter}
           items={pickerItems(picker.kind)}
           isOpening={state.connection === "opening"}
           onClose={() => setPicker(undefined)}
         />
       )}
-      <Prompt chat={chat} state={state} profiles={profiles} input={input} isActive={!request && !picker && !isReviewing} onSubmit={submit} onReview={() => setIsReviewing(true)}>
+      <Prompt
+        chat={chat}
+        state={state}
+        input={input}
+        isActive={!request && !picker && !login && !isReviewing}
+        onSubmit={submit}
+        onReview={() => setIsReviewing(true)}
+        onSwitch={() => {
+          if (pressed === "tab") setPicker({ kind: "use", filter: "" });
+          // Drawn at once, because two quick tabs can arrive together.
+          flushSync(() => setPressed(pressed === "tab" ? undefined : "tab"));
+        }}
+      >
         <box visible={!isReviewing} flexDirection="column" flexShrink={0} paddingBottom={1}>
-          {/* The home screen already lists the agents. */}
-          {state.parts.length > 0 && (
-            <box flexDirection="row" flexWrap="wrap" columnGap={3}>
-              <Agents chat={chat} profiles={profiles} current={state.profile} limits={state.limits} />
-            </box>
-          )}
-          <text fg={color.muted} wrapMode="none" truncate>
-            {isOpened ? describeSession(state) : "opens when you type"}
-          </text>
+          <box flexDirection="row" height={1} justifyContent="space-between" columnGap={2}>
+            <text fg={color.text} flexShrink={0}>
+              <span fg={color.accent}>⬢</span> {state.profile.name}
+            </text>
+            <text fg={color.muted} flexGrow={1} flexShrink={1} wrapMode="none" truncate>
+              {describeSession(state)}
+            </text>
+            <text fg={color.faint} flexShrink={0}>
+              {shownWindows(state.limits[state.profile.name]).map(({ name, usedPercent }, index) => (
+                <span key={name} fg={color.faint}>
+                  {index > 0 && " · "}
+                  <span fg={usedPercent >= 90 ? color.accent : color.faint}>
+                    {name} {Math.round(usedPercent)}%
+                  </span>
+                </span>
+              ))}
+            </text>
+          </box>
           <box flexDirection="row" height={1} justifyContent="space-between" columnGap={2}>
             <text fg={color.faint} flexShrink={0}>
-              {isLeaving ? "Press ctrl+c again to leave" : `${mode ? `${mode} (shift+tab) · ` : ""}? for shortcuts`}
+              {pressed === "ctrl+c"
+                ? "Press ctrl+c again to leave"
+                : pressed === "tab"
+                  ? "Press tab again to choose the agent"
+                  : [mode && `${mode} (shift+tab)`, "agents (tab tab)", "? for shortcuts"].filter(Boolean).join(" · ")}
             </text>
             <text fg={color.faint} flexShrink={1} wrapMode="none" truncate>
               {cwd.replace(homedir(), "~")}
@@ -208,21 +231,22 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
   );
 
   function pickerItems(kind: PickerKind): PickerItem[] {
+    const newAccounts = (["claude", "codex"] as const)
+      .filter((agent) => Bun.which(agent))
+      .map((agent) => {
+        let number = 2;
+        while (profiles.some(({ name }) => name === `${agent}-${number}`)) number++;
+        return { name: `+ ${agent} account`, description: `logs in to another account as ${agent}-${number}`, pick: () => setLogin({ name: `${agent}-${number}`, agent }) };
+      });
+    if (kind === "account") return newAccounts;
     if (kind === "use") {
-      return profiles.map((profile) => ({
+      const agents = profiles.map((profile) => ({
         name: profile.name,
         description: describeLimits(state.limits[profile.name], profile.name === state.opened.name),
         isCurrent: profile.name === state.profile.name,
-        pick: () => {
-          chat.use(profile);
-          chat.openChosen();
-        },
+        pick: () => chat.use(profile),
       }));
-    }
-    if (kind === "account") {
-      return (["claude", "codex"] as const)
-        .filter((agent) => Bun.which(agent))
-        .map((agent) => ({ name: agent, description: "opens its own login, then this conversation goes on there", pick: () => void addAccount(agent) }));
+      return [...agents, ...newAccounts];
     }
     if (kind === "resume") {
       return listRecentConversations(cwd).map((conversation) => ({
@@ -346,40 +370,8 @@ function describeSession({ options, usage, parts }: ChatState) {
   const facts = [
     settingName(options, "model"),
     settingName(options, "thought_level"),
-    usage && usage.size > 0 && `${Math.round((usage.used / usage.size) * 100)}% context used`,
-    editedFiles > 0 && `${editedFiles} ${editedFiles === 1 ? "file" : "files"} edited (↓ to review)`,
+    usage && usage.size > 0 && `${Math.round((usage.used / usage.size) * 100)}% context`,
+    editedFiles > 0 && `${editedFiles} ${editedFiles === 1 ? "file" : "files"} edited (↓)`,
   ];
-  return facts.filter(Boolean).join(" · ") || " ";
-}
-
-function Agents({ chat, profiles, current, limits }: { chat: Chat; profiles: Profile[]; current: Profile; limits: Record<string, Limits> }) {
-  const { color } = useTheme();
-  return (
-    <>
-      {profiles.map((profile) => {
-        const isCurrent = profile.name === current.name;
-        const windows = shownWindows(limits[profile.name]);
-        // For the others one number is enough to choose: the limit that is closest to running out.
-        const fullest = windows.toSorted((a, b) => b.usedPercent - a.usedPercent).slice(0, 1);
-        return (
-          <text key={profile.name} flexShrink={0} fg={isCurrent ? color.text : color.muted} onMouseDown={() => chat.use(profile)}>
-            <span fg={isCurrent ? color.accent : color.faint}>⬢</span> {profile.name}
-            {(isCurrent ? windows : fullest).map(({ name, usedPercent }, index) => (
-              <span key={name} fg={color.faint}>
-                {index > 0 ? " · " : " "}
-                <span fg={usedPercent >= 90 ? color.accent : color.faint}>
-                  {name} {Math.round(usedPercent)}%
-                </span>
-              </span>
-            ))}
-          </text>
-        );
-      })}
-      {profiles.length > 1 && (
-        <text flexShrink={1} fg={color.faint} wrapMode="none" truncate>
-          tab to switch
-        </text>
-      )}
-    </>
-  );
+  return facts.filter(Boolean).join(" · ");
 }

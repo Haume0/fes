@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
-import { AGENTS, login } from "./agents.ts";
-import type { ExtraAccount } from "./agents.ts";
+import { AGENTS, startLogin } from "./agents.ts";
+import type { Account } from "./agents.ts";
 import { addProfile, createConversation, db, listProfiles, listRecentConversations } from "./db.ts";
 import type { Conversation } from "./db.ts";
 
@@ -18,13 +18,13 @@ for (const agent of Object.keys(AGENTS) as (keyof typeof AGENTS)[]) {
 
 if (args[0] === "profile" && args[1] === "add") {
   const name = args[2] ?? "";
-  const agent = name.match(/^(claude|codex)-[a-z0-9-]+$/)?.[1] as ExtraAccount["agent"] | undefined;
+  const agent = name.match(/^(claude|codex)-[a-z0-9-]+$/)?.[1] as Account["agent"] | undefined;
   if (!agent) {
     console.error("Extra accounts are named after the agent: claude-2, claude-work, codex-2");
     process.exit(1);
   }
 
-  if (!(await login({ name, agent }))) {
+  if ((await startLogin({ name, agent }, "inherit").exited) !== 0) {
     console.error(`Login failed, ${name} was not added.`);
     process.exit(1);
   }

@@ -5,7 +5,6 @@ import { useEffect, useRef, useState } from "react";
 import type { ReactNode, RefObject } from "react";
 import type { Chat, ChatState } from "../chat.ts";
 import { listPrompts } from "../db.ts";
-import type { Profile } from "../db.ts";
 import { listFiles } from "../files.ts";
 import { clipboardImage, imagePaths, saveImage } from "../images.ts";
 import { List } from "./list.tsx";
@@ -14,7 +13,8 @@ import { useTheme } from "./theme.tsx";
 
 const FES_COMMANDS = [
   { name: "use", description: "Continue with another agent or account" },
-  { name: "account", description: "Log in to another Claude Code or Codex account" },
+  { name: "account", description: "Add another Claude Code or Codex account" },
+  { name: "login", description: "Log in to this agent again" },
   { name: "model", description: "Choose the model" },
   { name: "effort", description: "Choose how long the model thinks" },
   { name: "permissions", description: "Choose what the agent may do without asking" },
@@ -32,7 +32,7 @@ const SHORTCUTS = [
   ["ctrl+v", "paste an image"],
   ["↑", "earlier messages"],
   ["↓", "review the changes"],
-  ["tab", "choose the agent"],
+  ["tab twice", "choose the agent or add an account"],
   ["shift+tab", "change the mode"],
   ["ctrl+o", "show diffs and output"],
   ["shift+enter, ctrl+j", "new line"],
@@ -45,20 +45,20 @@ type MenuItem = ListItem & { pick: () => void; complete: () => void };
 export function Prompt({
   chat,
   state,
-  profiles,
   input,
   isActive,
   onSubmit,
   onReview,
+  onSwitch,
   children,
 }: {
   chat: Chat;
   state: ChatState;
-  profiles: Profile[];
   input: RefObject<TextareaRenderable | null>;
   isActive: boolean;
   onSubmit: (text: string) => void;
   onReview: () => void;
+  onSwitch: () => void;
   children: ReactNode;
 }) {
   const renderer = useRenderer();
@@ -166,7 +166,6 @@ export function Prompt({
       setBeforeCursor(input.current!.getTextRange(0, cursorOffset));
       if (text) setShowHelp(false);
     });
-    if (text && !text.startsWith("!")) chat.openChosen();
   }
 
   function recall(text: string) {
@@ -199,8 +198,7 @@ export function Prompt({
 
     if (key.name === "tab" && !key.shift) {
       key.preventDefault();
-      const index = profiles.findIndex(({ name }) => name === state.profile.name);
-      return chat.use(profiles[(index + 1) % profiles.length]!);
+      return onSwitch();
     }
     const { row } = input.current!.logicalCursor;
     if (key.name === "up" && row === 0 && input.current!.visualCursor.visualRow === 0) {

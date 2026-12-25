@@ -249,32 +249,29 @@ test("the conversation survives account and agent switches", async () => {
   expect(requests.at(-1)!.body.split("fourth question")).toHaveLength(2);
 }, 60_000);
 
-test("moving past an agent does not open it, and a message waits for the last one", async () => {
+test("tab twice opens the list of agents, and a message waits for the chosen one", async () => {
   const fes = await startFes();
-  const claude2Log = join(root, "logs/claude-2.log");
-  rmSync(claude2Log, { force: true });
-  let count = requests.length;
-  fes.tui.mockInput.pressTab();
-  await fes.waitFor("opens when you type");
-  await Bun.sleep(500);
-  fes.tui.mockInput.pressTab();
+  const { mockInput } = fes.tui;
+  mockInput.pressTab();
+  await fes.waitFor("Press tab again");
+  expect(fes.tui.captureCharFrame()).toContain("⬢ claude");
+  mockInput.pressTab();
+  await fes.waitFor("+ codex account");
+  mockInput.pressEscape();
+  await fes.waitFor("+ codex account", true);
+
+  // The next agent can still be opening, or the choice can change again: the message goes to the last one.
+  const count = requests.length;
+  mockInput.pressTab();
+  mockInput.pressTab();
+  await fes.waitFor("+ codex account");
+  mockInput.pressArrow("down");
+  mockInput.pressEnter();
+  await fes.type("/use codex");
   await fes.type("who are you?");
   await fes.waitFor(`reply ${count + 1}`);
   await fes.waitFor("Working", true);
   expect(requests.slice(count).map(({ key }) => key)).toEqual(["key-codex"]);
-  expect(existsSync(claude2Log)).toBe(false);
-
-  // Typing opens codex-2; changing to opencode or claude before it is ready must not lose or misdirect the message.
-  count = requests.length;
-  fes.tui.mockInput.pressTab();
-  await fes.tui.mockInput.typeText("and ");
-  await Bun.sleep(150);
-  fes.tui.mockInput.pressTab();
-  if (hasOpenCode) fes.tui.mockInput.pressTab();
-  await fes.type("you?");
-  await fes.waitFor(`reply ${count + 1}`);
-  expect(requests.slice(count).map(({ key }) => key)).toEqual(["key-claude"]);
-  expect(requests.at(-1)!.body).toContain("and you?");
 }, 60_000);
 
 test("the input behaves like Claude Code's", async () => {
@@ -388,7 +385,7 @@ test("the changes can be reviewed while the agent works, without answering it", 
   await fes.waitFor("Allow this?");
   await Bun.sleep(600);
   fes.tui.mockInput.pressKey("1");
-  await fes.waitFor("1 file edited (↓ to review)");
+  await fes.waitFor("1 file edited (↓)");
   await fes.waitFor("Working", true);
 
   await fes.type("/diff");
@@ -462,7 +459,7 @@ test("an extra account works with the settings of the installed agent", async ()
 test("a reached limit offers the other accounts and the work goes on there", async () => {
   const fes = await startFes({ profile: "codex" });
   await fes.ask("the secret word is PINK-YAK");
-  await fes.waitFor("⬢ codex 5h 71% · 7d 9%");
+  await fes.waitFor("5h 71% · 7d 9%");
 
   limitedKey = "key-codex";
   await fes.type("count the yaks");
@@ -537,4 +534,39 @@ test("an image reaches the agent, and the next one after a switch", async () => 
   // Other pasted text stays text.
   await fes.tui.mockInput.pasteBracketedText("see /tmp/none.png");
   await fes.waitFor("→ see /tmp/none.png");
+}, 60_000);
+
+test("another account is added and used without leaving the chat", async () => {
+  // Stands in for the login in the browser, which needs a real account.
+  const claude = realpathSync(join(bin, "claude"));
+  rmSync(join(bin, "claude"));
+  const settings = JSON.stringify({ env: { ANTHROPIC_API_KEY: "key-claude-3", ANTHROPIC_BASE_URL: api.url.origin, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" } });
+  const login = `echo "visit: https://example.com/login"; printf "Paste code here if prompted > "; read code; [ "$code" = right ] || { echo "wrong code"; exit 1; }; echo '${settings}' > "$CLAUDE_CONFIG_DIR/settings.json"`;
+  writeFileSync(join(bin, "claude"), `#!/bin/sh\nif [ "$1" = auth ]; then ${login}; exit 0; fi\nexec "${claude}" "$@"\n`, { mode: 0o755 });
+
+  const fes = await startFes();
+  await fes.ask("the color is teal");
+  await fes.type("/account claude");
+  await fes.waitFor("Log in to claude-3");
+  await fes.waitFor("opened in your browser");
+  await fes.type("nope");
+  await fes.waitFor("wrong code");
+  expect(existsSync(join(root, "profiles/claude-3/settings.json"))).toBe(false);
+  fes.tui.mockInput.pressEnter();
+  await fes.waitFor("opened in your browser");
+  await fes.type("right");
+  await fes.waitFor("Log in to claude-3", true);
+  await fes.waitFor("Opening", true);
+
+  await fes.ask("which color?");
+  expect(requests.at(-1)!.key).toBe("key-claude-3");
+  expect(requests.at(-1)!.body).toContain("teal");
+
+  // A login that is given up leaves nothing running.
+  await fes.type("/login");
+  await fes.waitFor("opened in your browser");
+  fes.tui.mockInput.pressEscape();
+  await fes.waitFor("Reply");
+  await Bun.sleep(300);
+  expect(Bun.spawnSync(["pgrep", "-f", `${bin}/claude auth login`]).stdout.toString()).toBe("");
 }, 60_000);

@@ -1,4 +1,3 @@
-import type { ReactNode } from "react";
 import { listRecentConversations } from "../db.ts";
 import { useTheme } from "./theme.tsx";
 
@@ -11,16 +10,12 @@ export function timeAgo(time: number) {
   return `${Math.floor(minutes / 60 / 24)}d ago`;
 }
 
-export function Home({ cwd, rows, agents }: { cwd: string; rows: number; agents: ReactNode }) {
+export function Home({ cwd, rows }: { cwd: string; rows: number }) {
   const { color } = useTheme();
   const recent = listRecentConversations(cwd).slice(0, Math.max(0, rows));
 
   return (
     <box flexDirection="column" flexShrink={0}>
-      <box border={["top", "bottom"]} borderColor={color.border} flexDirection="row" flexWrap="wrap" columnGap={4}>
-        {agents}
-      </box>
-
       {recent.length > 0 && (
         <box flexDirection="column" marginTop={1}>
           <text fg={color.text} marginBottom={1}>

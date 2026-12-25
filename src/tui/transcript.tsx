@@ -1,4 +1,5 @@
 import { structuredPatch } from "diff";
+import { sep } from "node:path";
 import { memo } from "react";
 import type { FileChange, Part } from "../chat.ts";
 import { useTheme } from "./theme.tsx";
@@ -8,7 +9,7 @@ const DETAIL_LINES = 20;
 const hunksOf = ({ path, oldText, newText }: FileChange) => structuredPatch(path, path, oldText, newText, undefined, undefined, { context: 2 }).hunks;
 
 // Agents name files in full; inside the project the short path is easier to read.
-const shorten = (text: string, cwd: string) => text.replaceAll(`${cwd}/`, "");
+const shorten = (text: string, cwd: string) => text.replaceAll(`${cwd}${sep}`, "");
 
 // Without line numbers: agents often send only the edited piece of a file, so the numbers would be wrong.
 export function Diff({ change, maxLines = Infinity }: { change: FileChange; maxLines?: number }) {

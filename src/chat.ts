@@ -15,7 +15,7 @@ import type {
   SystemPrompt,
   UsageUpdate,
 } from "@agentclientprotocol/sdk/unstable";
-import { AGENTS, connectAgent, sharedMcpServers } from "./agents.ts";
+import { connectAgent, killTree, sharedMcpServers } from "./agents.ts";
 import { db, listLimits, listProfiles, saveLimits } from "./db.ts";
 import type { AgentSession, Conversation, Limits, Message, Profile } from "./db.ts";
 import { withHistory } from "./handoff.ts";
@@ -69,6 +69,13 @@ const RUNNING_IN_FES: SystemPrompt = {
 
 // JSON-RPC code of an agent whose account has used up its limit.
 const QUOTA_EXCEEDED = -32003;
+// Without a window PowerShell knows no width and can print a table as empty lines, so it gets one. The exit code
+// is only set by programs; a failed command of PowerShell itself just leaves $? false.
+const POWERSHELL = `[Console]::OutputEncoding = [Text.Encoding]::UTF8
+. { COMMAND
+$script:ok = $? } | Out-String -Stream -Width 200
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+if (!$ok) { exit 1 }`;
 // The agent reads the output of a "!" command with the next message, so it must leave room for the rest.
 const SHELL_OUTPUT_LIMIT = 30_000;
 
@@ -122,18 +129,12 @@ export class Chat {
     for (const listener of this.listeners) listener();
   }
 
-  // Only chooses who answers next. The agent opens once it is needed, so moving past one costs nothing
-  // and going back to the one that is still open does not reopen it.
-  use(profile: Profile) {
+  // A running agent keeps the login it started with, so it has to be opened again after a new one.
+  use(profile: Profile, hasNewLogin = false) {
     if (this.state.turnStartedAt) return this.notice("Stop the reply with esc before switching.");
     this.set({ profile });
     db.query("UPDATE conversations SET profile = ? WHERE id = ?").run(profile.name, this.conversation.id);
-    if (this.state.queue.length > 0) this.openChosen();
-  }
-
-  openChosen() {
-    if (this.state.opened.name !== this.state.profile.name) this.start(this.state.profile);
-    else this.sendQueued();
+    if (hasNewLogin || this.state.opened.name !== profile.name) this.start(profile);
   }
 
   private start(profile: Profile) {
@@ -194,7 +195,7 @@ export class Chat {
     this.set({ queue: [...this.state.queue, text] });
     if (text.startsWith("!")) this.sendQueued();
     else if (this.state.connection === "failed") this.start(this.state.profile);
-    else this.openChosen();
+    else this.sendQueued();
   }
 
   private sendQueued() {
@@ -227,23 +228,33 @@ export class Chat {
     };
 
     let output = "";
-    const decoder = new TextDecoder();
     try {
-      // The outer sh joins errors and output in the order they were written, whatever the user's own shell is.
-      // Detached makes a process group, so that esc also stops what the command started, and keeps a
-      // program that wants the terminal from drawing over Fes.
-      this.shell = Bun.spawn(["sh", "-c", 'exec "$0" -c "$1" 2>&1', process.env.SHELL || "sh", command], {
-        cwd: this.conversation.cwd,
-        stdin: "ignore",
-        stdout: "pipe",
-        detached: true,
-      });
-      for await (const chunk of this.shell.stdout as ReadableStream<Uint8Array>) {
-        // A progress bar rewrites its line; only the last state of it is worth keeping.
-        output = Bun.stripANSI(output + decoder.decode(chunk, { stream: true })).replace(/^.*\r(?=[^\n])/gm, "");
-        if (output.length > SHELL_OUTPUT_LIMIT) output = `…${output.slice(-SHELL_OUTPUT_LIMIT)}`;
-        show(output, "running");
-      }
+      const isWindows = process.platform === "win32";
+      this.shell = Bun.spawn(
+        isWindows
+          ? ["powershell", "-NoProfile", "-Command", POWERSHELL.replace("COMMAND", () => command)]
+          : // The outer sh joins errors and output in the order they were written, whatever the user's own shell is.
+            ["sh", "-c", 'exec "$0" -c "$1" 2>&1', process.env.SHELL || "sh", command],
+        {
+          cwd: this.conversation.cwd,
+          stdio: ["ignore", "pipe", "pipe"],
+          // A group of its own, so that esc also stops what the command started, and a program that wants
+          // the terminal cannot draw over Fes. On Windows it would open a window instead.
+          detached: !isWindows,
+          windowsHide: true,
+        },
+      );
+      const read = async (stream: ReadableStream<Uint8Array>) => {
+        const decoder = new TextDecoder();
+        for await (const chunk of stream) {
+          // Windows ends its lines with \r\n. Any other \r is a progress bar that rewrites its line, and only
+          // the last state of it is worth keeping.
+          output = Bun.stripANSI(output + decoder.decode(chunk, { stream: true })).replaceAll("\r\n", "\n").replace(/^.*\r(?=[^\n])/gm, "");
+          if (output.length > SHELL_OUTPUT_LIMIT) output = `…${output.slice(-SHELL_OUTPUT_LIMIT)}`;
+          show(output, "running");
+        }
+      };
+      await Promise.all([read(this.shell.stdout as ReadableStream), read(this.shell.stderr as ReadableStream)]);
       const exitCode = await this.shell.exited;
       if (this.stopped) show(`${output.trimEnd()}\n(stopped)`, "failed");
       else show(exitCode === 0 ? output : `${output.trimEnd()}\n(exit code ${exitCode})`, exitCode === 0 ? "done" : "failed");
@@ -327,14 +338,7 @@ export class Chat {
   stop() {
     if (!this.state.turnStartedAt) return;
     this.stopped = true;
-    if (this.shell) {
-      try {
-        process.kill(-this.shell.pid);
-      } catch {
-        // It ended by itself in the same moment.
-      }
-      return;
-    }
+    if (this.shell) return killTree(this.shell);
     void this.connection?.agent.notify(methods.agent.session.cancel, { sessionId: this.sessionId });
     for (const request of this.state.requests) {
       if (request.kind === "permission") request.answer({ outcome: { outcome: "cancelled" } });
@@ -461,8 +465,7 @@ export class Chat {
     const isLogin = /authentication required|not logged in|please run \/login/i.test(text);
     // Claude Code also writes an API error as its reply, so do not show the same line twice.
     if (!parts.at(-1)?.text || !text.includes(parts.at(-1)!.text.trim())) this.addPart({ author: "fes", kind: "error", text });
-    if (isLogin && profile.name === profile.agent) this.notice(`Log in with \`${AGENTS[profile.agent].login}\` in another terminal, then send your message again.`);
-    else if (isLogin) this.notice(`Log in with \`fes profile add ${profile.name}\` in another terminal, then send your message again.`);
+    if (isLogin) this.notice(`Log in with ${profile.agent === "opencode" ? "`opencode auth login` in another terminal" : "/login"}, then send your message again.`);
 
     // The next message starts a fresh process, which also covers an agent that crashed.
     const broken = this.connection;

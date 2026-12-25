@@ -9,7 +9,7 @@ import type {
   RequestPermissionResponse,
   SessionUpdate,
 } from "@agentclientprotocol/sdk/unstable";
-import { existsSync, mkdirSync, readFileSync, statSync, symlinkSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync, symlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import packageJson from "../package.json";
@@ -24,9 +24,9 @@ const adapter = (name: string) => [
 
 // Claude Code and Codex speak ACP through an adapter that runs the installed CLI; OpenCode speaks it itself.
 export const AGENTS = {
-  claude: { command: adapter("claude-agent-acp"), login: "claude auth login" },
-  codex: { command: adapter("codex-acp"), login: "codex login" },
-  opencode: { command: ["opencode", "acp"], login: "opencode auth login" },
+  claude: { command: adapter("claude-agent-acp") },
+  codex: { command: adapter("codex-acp") },
+  opencode: { command: ["opencode", "acp"] },
 };
 
 // Agents whose login lives in a folder of its own, which is what makes a second account possible.
@@ -46,7 +46,8 @@ const ACCOUNTS = {
     settings: ["AGENTS.md", "AGENTS.override.md", "config.toml", "hooks.json", "rules", "skills", "prompts", "agents", "plugins"],
   },
 };
-export type ExtraAccount = { name: string; agent: keyof typeof ACCOUNTS };
+// The installed agent itself, or an extra account of it.
+export type Account = { name: string; agent: keyof typeof ACCOUNTS };
 
 // A key wins over the account's own login, so an extra account would silently run on (and bill) the first one.
 const KEYS = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "OPENAI_API_KEY", "CODEX_API_KEY"];
@@ -73,7 +74,7 @@ function profileEnv({ name, agent }: Profile) {
 
 // An extra account has its own login but works on the installed agent's session files and settings.
 // That keeps the session when the account changes, and the agent behaves the same on both.
-export function createAccountHome({ name, agent }: ExtraAccount) {
+export function createAccountHome({ name, agent }: Account) {
   const { installedHome, sessions, settings } = ACCOUNTS[agent];
   for (const folder of sessions) mkdirSync(join(installedHome, folder), { recursive: true });
   mkdirSync(accountHome(name), { recursive: true });
@@ -81,9 +82,14 @@ export function createAccountHome({ name, agent }: ExtraAccount) {
   for (const entry of [...sessions, ...settings]) {
     const target = join(installedHome, entry);
     const link = join(accountHome(name), entry);
-    if (!existsSync(target) || existsSync(link)) continue;
+    if (!existsSync(target)) continue;
     if (entry === "settings.json" && [...KEYS, "apiKeyHelper"].some((key) => readFileSync(target, "utf8").includes(key))) continue;
-    symlinkSync(target, link, statSync(target).isDirectory() ? "junction" : "file");
+    // Windows only lets administrators link a file, so there the account gets a copy whenever the original is newer.
+    if (process.platform === "win32" && statSync(target).isFile()) {
+      if (!existsSync(link) || statSync(link).mtimeMs < statSync(target).mtimeMs) copyFileSync(target, link);
+    } else if (!existsSync(link)) {
+      symlinkSync(target, link, "junction");
+    }
   }
 }
 
@@ -97,25 +103,37 @@ export async function sharedMcpServers({ name, agent }: Profile, cwd: string): P
   const file = Bun.file(join(process.env.CLAUDE_CONFIG_DIR ?? homedir(), ".claude.json"));
   const config: Config = (await file.exists()) ? await file.json() : {};
   const pairs = (record: Record<string, string> = {}) => Object.entries(record).map(([name, value]) => ({ name, value }));
-  return Object.entries({ ...config.mcpServers, ...config.projects?.[cwd]?.mcpServers }).flatMap(([name, server]): McpServer[] => {
+  // Claude Code writes the folder with slashes on Windows too.
+  const project = config.projects?.[cwd.replaceAll("\\", "/")] ?? config.projects?.[cwd];
+  return Object.entries({ ...config.mcpServers, ...project?.mcpServers }).flatMap(([name, server]): McpServer[] => {
     if (server.url) return [{ type: server.type ?? "http", name, url: server.url, headers: pairs(server.headers) }];
     return server.command ? [{ name, command: server.command, args: server.args ?? [], env: pairs(server.env) }] : [];
   });
 }
 
 // The agent's own CLI does the login; Fes never reads or stores a token.
-export async function login(account: ExtraAccount) {
-  createAccountHome(account);
-  // ctrl+c reaches both programs in the terminal. It has to end the login and not Fes.
-  const ignore = () => {};
-  process.on("SIGINT", ignore);
-  const child = Bun.spawn([...AGENTS[account.agent].command, ...ACCOUNTS[account.agent].login], {
+export function startLogin(account: Account, stdio: "inherit" | "pipe") {
+  if (account.name !== account.agent) createAccountHome(account);
+  return Bun.spawn([...AGENTS[account.agent].command, ...ACCOUNTS[account.agent].login], {
     env: profileEnv(account),
-    stdio: ["inherit", "inherit", "inherit"],
+    stdio: [stdio, stdio, stdio],
+    // For killTree. In the terminal ctrl+c has to reach the login, which it would not in a group of its own.
+    detached: stdio === "pipe" && process.platform !== "win32",
+    windowsHide: true,
   });
-  const exitCode = await child.exited;
-  process.off("SIGINT", ignore);
-  return exitCode === 0;
+}
+
+// Also ends what the program started. Outside Windows it must have been started detached, as the head of its own group.
+export function killTree(child: Bun.Subprocess) {
+  if (process.platform === "win32") {
+    Bun.spawn(["taskkill", "/pid", String(child.pid), "/t", "/f"], { stdio: ["ignore", "ignore", "ignore"], windowsHide: true });
+    return;
+  }
+  try {
+    process.kill(-child.pid);
+  } catch {
+    // It ended by itself in the same moment.
+  }
 }
 
 export async function connectAgent(
@@ -128,7 +146,7 @@ export async function connectAgent(
   },
 ) {
   // Again at every start, because settings can be added to the installed agent after the account was.
-  if (profile.name !== profile.agent) createAccountHome(profile as ExtraAccount);
+  if (profile.name !== profile.agent) createAccountHome(profile as Account);
   mkdirSync(join(FES_HOME, "logs"), { recursive: true });
   const child = Bun.spawn(AGENTS[profile.agent].command, {
     env: profileEnv(profile),
