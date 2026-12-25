@@ -142,7 +142,8 @@ async function startFes(options: { continue?: boolean; profile?: string } = {}) 
   const { App } = await import("../src/tui/app.tsx");
   const { ThemeProvider } = await import("../src/tui/theme.tsx");
   const conversation = options.continue ? listRecentConversations(cwd)[0]! : createConversation(cwd, options.profile ?? "claude");
-  const tui = await testRender(<ThemeProvider><App initial={new Chat(conversation)} onExit={(chat) => chat.close()} /></ThemeProvider>, { width: 100, height: 40, kittyKeyboard: true, exitOnCtrlC: false, autoFocus: false });
+  let closing: Promise<void> | undefined;
+  const tui = await testRender(<ThemeProvider><App initial={new Chat(conversation)} onExit={(chat) => (closing = chat.close())} /></ThemeProvider>, { width: 100, height: 40, kittyKeyboard: true, exitOnCtrlC: false, autoFocus: false });
 
   // The app updates on its own while an agent answers, which React reports as a mistake in test mode.
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false;
@@ -175,9 +176,14 @@ async function startFes(options: { continue?: boolean; profile?: string } = {}) 
   };
 
   closeOpenChat = async () => {
-    tui.mockInput.pressCtrlC();
-    tui.mockInput.pressCtrlC();
-    await Bun.sleep(1500);
+    // The first ones may only empty the input. Until the agent has ended it still writes to its home, which the next
+    // test uses and the cleanup deletes.
+    for (let presses = 0; !closing; presses++) {
+      if (presses === 40) throw new Error(`Fes does not close:\n${tui.captureCharFrame()}`);
+      tui.mockInput.pressCtrlC();
+      await Bun.sleep(50);
+    }
+    await closing;
     tui.renderer.destroy();
     closeOpenChat = undefined;
   };
@@ -229,9 +235,12 @@ beforeAll(async () => {
 });
 
 afterEach(() => closeOpenChat?.());
-afterAll(() => {
+afterAll(async () => {
   api.stop(true);
-  rmSync(root, { recursive: true, force: true });
+  // Windows does not delete a file that is open.
+  const { db } = await import("../src/db.ts");
+  db.close();
+  rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 });
 
 test("the conversation survives account and agent switches", async () => {
@@ -507,7 +516,8 @@ test("an extra account works with the settings of the installed agent", async ()
 
   // A key in the settings would put claude-2 on the first account, so this one file is not shared.
   expect(realpathSync(join(root, "profiles/claude-2/settings.json"))).not.toBe(join(homes.claude, "settings.json"));
-  expect(realpathSync(join(root, "profiles/claude-2/CLAUDE.md"))).toBe(join(homes.claude, "CLAUDE.md"));
+  // Windows has copies of the files instead of links.
+  if (!isWindows) expect(realpathSync(join(root, "profiles/claude-2/CLAUDE.md"))).toBe(join(homes.claude, "CLAUDE.md"));
 }, 60_000);
 
 test("a reached limit offers the other accounts and the work goes on there", async () => {
@@ -580,12 +590,12 @@ test.skipIf(isWindows)("a shell command runs without the agent, which hears abou
 }, 60_000);
 
 test("an image reaches the agent, and the next one after a switch", async () => {
-  // As a terminal pastes a dragged macOS screenshot: spaces escaped, the narrow space before PM not.
+  // As a terminal pastes a dragged macOS screenshot: spaces escaped, the narrow space before PM not. Windows quotes the path.
   const screenshot = join(root, "Screenshot at 3.04\u202fPM.png");
   await Bun.write(screenshot, Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64"));
   const fes = await startFes();
   await fes.tui.mockInput.typeText("what is in ");
-  await fes.tui.mockInput.pasteBracketedText(`${screenshot.replaceAll(" ", "\\ ")} `);
+  await fes.tui.mockInput.pasteBracketedText(isWindows ? `"${screenshot}"` : `${screenshot.replaceAll(" ", "\\ ")} `);
   await fes.waitFor("what is in [Image #");
   await fes.ask("?");
   expect(requests.at(-1)!.body).toContain('"type":"image"');

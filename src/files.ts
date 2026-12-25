@@ -1,4 +1,5 @@
 import { $ } from "bun";
+import { sep } from "node:path";
 
 // Outside a repository nothing says which files matter, and the folder can be a whole home directory.
 const LIMIT = 5000;
@@ -10,7 +11,9 @@ export async function listFiles(cwd: string) {
   const files: string[] = [];
   try {
     for await (const file of new Bun.Glob("**/*").scan({ cwd })) {
-      if (!file.includes("node_modules/")) files.push(file);
+      // Slashes on Windows too, as git writes them.
+      const path = file.replaceAll(sep, "/");
+      if (!path.includes("node_modules/")) files.push(path);
       if (files.length === LIMIT) break;
     }
   } catch {
