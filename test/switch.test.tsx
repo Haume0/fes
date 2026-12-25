@@ -2,11 +2,12 @@
 // what each agent's model request contains after a switch, which a mocked agent could not show.
 import { testRender } from "@opentui/react/test-utils";
 import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), "fes-test-")));
+const isWindows = process.platform === "win32";
 const cwd = join(root, "project");
 const bin = join(root, "bin");
 // Stands in for the user's installed agents: their homes, and a PATH with the binaries.
@@ -21,7 +22,7 @@ Object.assign(process.env, {
   XDG_CONFIG_HOME: join(root, "config"),
   XDG_DATA_HOME: join(root, "data"),
   OPENAI_API_KEY: "shell-key",
-  PATH: `${bin}:${process.env.PATH}`,
+  PATH: `${bin}${delimiter}${process.env.PATH}`,
 });
 
 // Bun.which looks at the PATH the process started with, not at the one set above.
@@ -36,6 +37,20 @@ const sse = (events: { type?: string; [field: string]: unknown }[], headers = {}
   new Response(events.map((event) => `${event.type ? `event: ${event.type}\n` : ""}data: ${JSON.stringify(event)}\n\n`).join("") + "data: [DONE]\n\n", {
     headers: { "content-type": "text/event-stream", ...headers },
   });
+
+// Half of a reply, a pause to look at what Fes does with it, and the other half.
+const slowReply = (message: object) => {
+  const line = (event: { type: string; [field: string]: unknown }) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`;
+  const text = (text: string) => line({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text } });
+  const stream = async function* () {
+    yield line({ type: "message_start", message: { ...message, content: [], stop_reason: null, stop_sequence: null } });
+    yield line({ type: "content_block_start", index: 0, content_block: { type: "text", text: "" } }) + text("The first ha");
+    await Bun.sleep(4000);
+    yield text("lf and the rest.") + line({ type: "content_block_stop", index: 0 });
+    yield line({ type: "message_delta", delta: { stop_reason: "end_turn", stop_sequence: null }, usage: { output_tokens: 1 } }) + line({ type: "message_stop" });
+  };
+  return new Response(stream(), { headers: { "content-type": "text/event-stream" } });
+};
 
 const CLAUDE_TOOLS: Record<string, { name: string; input: unknown }> = {
   "CREATE-FILE": { name: "Write", input: { file_path: join(cwd, "note.txt"), content: "hi\n" } },
@@ -70,6 +85,7 @@ const api = Bun.serve({
       const last = JSON.stringify(body.messages.findLast((message: { role: string }) => message.role === "user"));
       const tool = last.includes("tool_result") ? undefined : Object.entries(CLAUDE_TOOLS).find(([word]) => last.includes(word))?.[1];
       const message = { id: `msg_${requests.length}`, type: "message", role: "assistant", model: body.model, usage: { input_tokens: 1, output_tokens: 1 } };
+      if (last.includes("SLOW-REPLY")) return slowReply(message);
       if (!body.stream) return Response.json({ ...message, content: [{ type: "text", text: reply }], stop_reason: "end_turn", stop_sequence: null });
       return sse([
         { type: "message_start", message: { ...message, content: [], stop_reason: null, stop_sequence: null } },
@@ -172,8 +188,15 @@ async function startFes(options: { continue?: boolean; profile?: string } = {}) 
 beforeAll(async () => {
   mkdirSync(cwd);
   mkdirSync(bin);
-  symlinkSync(Bun.resolveSync(`@anthropic-ai/claude-agent-sdk-${process.platform}-${process.arch}/claude`, import.meta.dir), join(bin, "claude"));
-  symlinkSync(Bun.resolveSync("@openai/codex/bin/codex.js", import.meta.dir), join(bin, "codex"));
+  const claude = `@anthropic-ai/claude-agent-sdk-${process.platform}-${process.arch}/claude`;
+  if (isWindows) {
+    // Symbolic links need administrator rights there, and a program needs an extension to be found on the PATH.
+    linkSync(Bun.resolveSync(`${claude}.exe`, import.meta.dir), join(bin, "claude.exe"));
+    writeFileSync(join(bin, "codex.cmd"), `@"${process.execPath}" "${Bun.resolveSync("@openai/codex/bin/codex.js", import.meta.dir)}" %*\r\n`);
+  } else {
+    symlinkSync(Bun.resolveSync(claude, import.meta.dir), join(bin, "claude"));
+    symlinkSync(Bun.resolveSync("@openai/codex/bin/codex.js", import.meta.dir), join(bin, "codex"));
+  }
   expect(homedir()).not.toBe(root);
 
   const { db } = await import("../src/db.ts");
@@ -396,6 +419,37 @@ test("the changes can be reviewed while the agent works, without answering it", 
   await fes.waitFor("Reply");
 }, 60_000);
 
+test("a reply is saved while it is still being written, and a notice does not split it", async () => {
+  const { db } = await import("../src/db.ts");
+  const saved = () => db.query<{ text: string }, []>("SELECT text FROM messages WHERE author = 'claude' ORDER BY id DESC LIMIT 2").all().map(({ text }) => text);
+  const fes = await startFes();
+  await fes.type("SLOW-REPLY please");
+  await fes.waitFor("The first ha");
+  await fes.type("/use codex");
+  await fes.waitFor("Stop the reply with esc before switching.");
+  await Bun.sleep(1200);
+  expect(saved()[0]).toBe("The first ha");
+
+  await fes.waitFor("The first half and the rest.");
+  await fes.waitFor("Working", true);
+  expect(saved()[0]).toBe("The first half and the rest.");
+  expect(saved()[1]).not.toStartWith("The first");
+}, 60_000);
+
+test("codex asks the user and not its automatic reviewer in read-only mode", async () => {
+  // Codex starts like this by itself on Windows without its sandbox; elsewhere it takes these two settings.
+  const config = join(homes.codex, "config.toml");
+  const original = readFileSync(config, "utf8");
+  writeFileSync(config, `sandbox_mode = "read-only"\napprovals_reviewer = "auto_review"\n${original}`);
+  const fes = await startFes({ profile: "codex" });
+  await fes.waitFor("Read-only (shift+tab)");
+  writeFileSync(config, original);
+  await fes.ask("hello");
+  // Codex writes the settings of every turn into its session file.
+  const files = [...new Bun.Glob("**/*.jsonl").scanSync({ cwd: join(homes.codex, "sessions"), absolute: true })].sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs);
+  expect(readFileSync(files[0]!, "utf8").match(/"approvals_reviewer":"\w+"/g)?.at(-1)).toBe('"approvals_reviewer":"user"');
+}, 60_000);
+
 test("claude can ask the user a question", async () => {
   const fes = await startFes();
   await fes.type("ASK-ME something");
@@ -484,7 +538,8 @@ test("a reached limit offers the other accounts and the work goes on there", asy
   limitedKey = "";
 }, 60_000);
 
-test("a shell command runs without the agent, which hears about it with the next message", async () => {
+// These two run shell scripts, so Windows needs its own way to check them.
+test.skipIf(isWindows)("a shell command runs without the agent, which hears about it with the next message", async () => {
   const fes = await startFes();
   await fes.ask("hello");
   const count = requests.length;
@@ -493,6 +548,14 @@ test("a shell command runs without the agent, which hears about it with the next
   expect(frame).toMatch(/out\s+│\s+err/);
   await fes.waitFor("Working", true);
   expect(requests).toHaveLength(count);
+
+  // A command that is still running is not lost when the terminal is closed. The \x9e would swallow the rest of the line.
+  await fes.type("!printf 'be\\302\\236gun'; sleep 2");
+  await fes.waitFor("begun");
+  await Bun.sleep(1100);
+  const { db } = await import("../src/db.ts");
+  expect(db.query<{ text: string }, []>("SELECT text FROM messages ORDER BY id DESC LIMIT 1").get()!.text).toEndWith("\nbegun");
+  await fes.waitFor("Working", true);
 
   // esc also ends what the command started.
   await fes.type("!sleep 47 & sleep 48");
@@ -536,7 +599,7 @@ test("an image reaches the agent, and the next one after a switch", async () => 
   await fes.waitFor("→ see /tmp/none.png");
 }, 60_000);
 
-test("another account is added and used without leaving the chat", async () => {
+test.skipIf(isWindows)("another account is added and used without leaving the chat", async () => {
   // Stands in for the login in the browser, which needs a real account.
   const claude = realpathSync(join(bin, "claude"));
   rmSync(join(bin, "claude"));

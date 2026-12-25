@@ -32,6 +32,8 @@ export type Part = {
   status?: "running" | "done" | "failed";
   changes?: FileChange[];
   output?: string;
+  // What the database has of this part, which can still be growing.
+  saved?: { id: number; text: string };
 };
 export type AgentRequest =
   | { id: number; kind: "permission"; request: RequestPermissionRequest; answer: (response: RequestPermissionResponse) => void }
@@ -71,7 +73,9 @@ const RUNNING_IN_FES: SystemPrompt = {
 const QUOTA_EXCEEDED = -32003;
 // Without a window PowerShell knows no width and can print a table as empty lines, so it gets one. The exit code
 // is only set by programs; a failed command of PowerShell itself just leaves $? false.
+// Windows PowerShell reads a file as ANSI unless told otherwise, which breaks every letter outside ASCII.
 const POWERSHELL = `[Console]::OutputEncoding = [Text.Encoding]::UTF8
+$PSDefaultParameterValues["Get-Content:Encoding"] = "UTF8"
 . { COMMAND
 $script:ok = $? } | Out-String -Stream -Width 200
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -178,7 +182,7 @@ export class Chat {
       try {
         const resumed = await connection.agent.request(methods.agent.session.resume, { ...setup, sessionId: stored.session_id });
         this.sessionId = stored.session_id;
-        this.set({ options: resumed.configOptions ?? [] });
+        await this.startWithOptions(profile, resumed.configOptions ?? []);
         return connection;
       } catch {
         this.notice(`${profile.name} could not reopen its session and continues from the conversation history.`);
@@ -187,8 +191,17 @@ export class Chat {
     }
     const created = await connection.agent.request(methods.agent.session.new, setup);
     this.sessionId = created.sessionId;
-    this.set({ options: created.configOptions ?? [] });
+    await this.startWithOptions(profile, created.configOptions ?? []);
     return connection;
+  }
+
+  // Codex can start in "Read-only", as it does on Windows without its sandbox. That mode promises to ask before an edit,
+  // but the adapter starts sessions with an automatic reviewer that approves instead of the user, until a mode is set.
+  private async startWithOptions(profile: Profile, options: SessionConfigOption[]) {
+    this.set({ options });
+    const mode = options.find(({ category }) => category === "mode");
+    if (profile.agent !== "codex" || mode?.currentValue !== "read-only") return;
+    await this.connection!.agent.request(methods.agent.session.setConfigOption, { sessionId: this.sessionId, configId: mode.id, value: "read-only" });
   }
 
   send(text: string) {
@@ -221,6 +234,7 @@ export class Chat {
     this.stopped = false;
     let part: Part = { author: "user", kind: "shell", text: command, status: "running" };
     this.set({ turnStartedAt: Date.now(), parts: [...this.state.parts, part] });
+    const saving = this.keepSaving();
     const show = (output: string, status: Part["status"]) => {
       const next = { ...part, text: `${command}\n${output}`.trimEnd(), status };
       this.set({ parts: this.state.parts.map((other) => (other === part ? next : other)) });
@@ -249,7 +263,9 @@ export class Chat {
         for await (const chunk of stream) {
           // Windows ends its lines with \r\n. Any other \r is a progress bar that rewrites its line, and only
           // the last state of it is worth keeping.
-          output = Bun.stripANSI(output + decoder.decode(chunk, { stream: true })).replaceAll("\r\n", "\n").replace(/^.*\r(?=[^\n])/gm, "");
+          // Wrongly decoded text can contain C1 control characters, and stripANSI drops everything after one.
+          const text = decoder.decode(chunk, { stream: true }).replace(/[\x80-\x9f]/g, "");
+          output = Bun.stripANSI(output + text).replaceAll("\r\n", "\n").replace(/^.*\r(?=[^\n])/gm, "");
           if (output.length > SHELL_OUTPUT_LIMIT) output = `…${output.slice(-SHELL_OUTPUT_LIMIT)}`;
           show(output, "running");
         }
@@ -262,6 +278,7 @@ export class Chat {
       show(errorText(error), "failed");
     }
 
+    clearInterval(saving);
     this.shell = undefined;
     this.agentIsUpToDate = false;
     this.set({ turnStartedAt: undefined });
@@ -275,6 +292,7 @@ export class Chat {
     this.agentIsUpToDate = false;
     this.set({ plan: [], turnStartedAt: Date.now(), parts: [...this.state.parts, { author: "user", kind: "text", text }] });
     const promptId = this.save();
+    const saving = this.keepSaving();
 
     try {
       try {
@@ -287,6 +305,7 @@ export class Chat {
         const reason = `${errorText(error)} ${last?.author === "user" ? "" : last?.text}`;
         if (!/earlier reasoning|invalid_encrypted_content/.test(reason)) throw error;
         this.set({ parts: this.state.parts.slice(0, this.savedParts) });
+        db.query("DELETE FROM messages WHERE conversation_id = ? AND id > ?").run(this.conversation.id, promptId);
         this.notice(`${profile.name} cannot read the other account's session and continues from the conversation history.`);
         this.forgetSession(profile);
         await this.connection?.close();
@@ -298,6 +317,7 @@ export class Chat {
       this.fail(error);
     }
 
+    clearInterval(saving);
     this.set({
       turnStartedAt: undefined,
       parts: this.state.parts.map((part) => (part.status === "running" ? { ...part, status: "failed" } : part)),
@@ -399,10 +419,12 @@ export class Chat {
     switch (update.sessionUpdate) {
       case "agent_message_chunk": {
         if (update.content.type !== "text") return;
-        const last = this.state.parts.at(-1);
+        // A notice of Fes can appear in the middle of a reply and must not split it.
+        const index = this.state.parts.findLastIndex(({ kind }) => kind !== "notice");
+        const last = this.state.parts[index];
         // A saved part is a finished reply; output that arrives after the turn starts a new one.
-        if (last?.kind === "text" && last.author !== "user" && this.savedParts < this.state.parts.length) {
-          this.set({ parts: [...this.state.parts.slice(0, -1), { ...last, text: last.text + update.content.text }] });
+        if (last?.kind === "text" && last.author !== "user" && index >= this.savedParts) {
+          this.set({ parts: this.state.parts.with(index, { ...last, text: last.text + update.content.text }) });
         } else if (update.content.text.trim()) {
           this.addPart({ author: this.state.opened.name, kind: "text", text: update.content.text });
         }
@@ -435,6 +457,7 @@ export class Chat {
         update.status === "completed" ? "done" : update.status === "failed" ? "failed" : update.status ? "running" : (known?.status ?? "running"),
       changes: known?.changes,
       output: known?.output,
+      saved: known?.saved,
     };
     if (update.content) {
       const changes = update.content.flatMap((item) =>
@@ -493,15 +516,36 @@ export class Chat {
     db.query("DELETE FROM agent_sessions WHERE conversation_id = ? AND agent = ?").run(this.conversation.id, agent);
   }
 
-  // Writes the parts that are not in the database yet and returns the id of the last message.
-  private save() {
+  // Closing the terminal ends Fes without a warning, so what is on screen is saved while it is still growing.
+  private keepSaving() {
+    this.write();
+    return setInterval(() => this.write(), 1000);
+  }
+
+  // Writes the parts of this turn that are new or have changed and returns the id of the last message.
+  private write() {
     const insert = db.query<{ id: number }, [number, string, string, string, number]>(
       "INSERT INTO messages (conversation_id, author, kind, text, created_at) VALUES (?, ?, ?, ?, ?) RETURNING id",
     );
     let lastId = 0;
-    for (const { author, kind, text } of this.state.parts.slice(this.savedParts)) {
-      if (kind !== "notice" && kind !== "error") lastId = insert.get(this.conversation.id, author, kind, text.trim(), Date.now())!.id;
-    }
+    db.transaction(() => {
+      for (const part of this.state.parts.slice(this.savedParts)) {
+        if (part.kind === "notice" || part.kind === "error") continue;
+        const text = part.text.trim();
+        if (!part.saved) part.saved = { id: insert.get(this.conversation.id, part.author, part.kind, text, Date.now())!.id, text };
+        else if (part.saved.text !== text) {
+          db.query("UPDATE messages SET text = ? WHERE id = ?").run(text, part.saved.id);
+          part.saved.text = text;
+        }
+        lastId = part.saved.id;
+      }
+    })();
+    return lastId;
+  }
+
+  // The turn is over: what comes next is a new message.
+  private save() {
+    const lastId = this.write();
     this.savedParts = this.state.parts.length;
 
     // After an error the agent may not have stored the turn, so it stays unseen and is handed over

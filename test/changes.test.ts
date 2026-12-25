@@ -3,7 +3,7 @@ import { $ } from "bun";
 import { afterAll, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { listChanges } from "../src/changes.ts";
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), "fes-changes-")));
@@ -35,7 +35,8 @@ test("lists everything that is not committed and leaves the repository as it is"
 
   const status = await git`git status --porcelain`.text();
   const changes = (await listChanges(join(root, "sub")))!;
-  expect(changes.root).toBe(root);
+  // Git writes slashes on Windows too.
+  expect(resolve(changes.root)).toBe(root);
   expect(changes.files.map(({ path, added, removed, note }) => `${path} +${added} -${removed} ${note}`)).toEqual([
     ".gitignore +1 -0 new",
     "deleted.txt +0 -3 deleted",
