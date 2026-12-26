@@ -27,11 +27,13 @@ function adapterFile(agent: keyof typeof ADAPTERS) {
   return existsSync(own) ? own : join(adapterHome(agent), file);
 }
 
-// Claude Code and Codex speak ACP through an adapter that runs the installed CLI; OpenCode speaks it itself.
-export const AGENTS = {
-  claude: { command: [process.execPath, adapterFile("claude")] },
-  codex: { command: [process.execPath, adapterFile("codex")] },
-  opencode: { command: ["opencode", "acp"] },
+// Claude Code and Codex speak ACP through an adapter that runs the installed CLI; the others speak it themselves.
+// Those have no login inside Fes, so the user gets the command for it.
+export const AGENTS: Record<Profile["agent"], { program: string; command: string[]; login?: string }> = {
+  claude: { program: "claude", command: [process.execPath, adapterFile("claude")] },
+  codex: { program: "codex", command: [process.execPath, adapterFile("codex")] },
+  opencode: { program: "opencode", command: ["opencode", "acp"], login: "opencode auth login" },
+  antigravity: { program: "agy", command: ["agy", "acp"], login: "agy acp --login" },
 };
 
 // The adapters are not dependencies of the package: each brings its own copy of the agent as an optional package, over
@@ -89,7 +91,7 @@ function profileEnv({ name, agent }: Profile) {
   };
   // A profile named just like its agent is the installed agent with its own login. Its home variable stays
   // as it is: setting it, even to the default path, makes Claude Code look for another login.
-  if (name === agent || agent === "opencode") return env;
+  if (name === agent || agent === "opencode" || agent === "antigravity") return env;
 
   env[ACCOUNTS[agent].homeVariable] = accountHome(name);
   // Codex keeps its thread index here, so every Codex account has to open the same one.

@@ -1,11 +1,12 @@
 {
   "name": "fes-agent",
   "version": "0.1.1",
-  "description": "One conversation in your terminal, with Claude Code, Codex or OpenCode and any of your accounts.",
+  "description": "One conversation in your terminal, with Claude Code, Codex, OpenCode or Antigravity and any of your accounts.",
   "keywords": [
     "claude-code",
     "codex",
     "opencode",
+    "antigravity",
     "coding-agent",
     "tui",
     "terminal",

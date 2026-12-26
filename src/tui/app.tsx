@@ -3,6 +3,7 @@ import type { ScrollBoxRenderable, TextareaRenderable } from "@opentui/core";
 import { flushSync, useKeyboard, useRenderer, useSelectionHandler, useTerminalDimensions } from "@opentui/react";
 import { homedir } from "node:os";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { AGENTS } from "../agents.ts";
 import type { Account } from "../agents.ts";
 import { Chat } from "../chat.ts";
 import type { ChatState } from "../chat.ts";
@@ -72,7 +73,8 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
     if (command === "exit" || command === "quit") return onExit(chat);
     if (command === "diff") return setIsReviewing(true);
     if (command === "login") {
-      if (state.profile.agent === "opencode") return chat.notice("Log in with `opencode auth login` in another terminal.");
+      const { login } = AGENTS[state.profile.agent];
+      if (login) return chat.notice(`Log in with \`${login}\` in another terminal.`);
       return setLogin(state.profile as Account);
     }
     if (command === "clear" || command === "new") return openConversation(createConversation(cwd, state.profile.name));

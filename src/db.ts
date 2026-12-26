@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { FES_HOME } from "./agents.ts";
+import { AGENTS, FES_HOME } from "./agents.ts";
 
 mkdirSync(FES_HOME, { recursive: true });
 
@@ -61,7 +61,7 @@ db.run(`CREATE TABLE IF NOT EXISTS images (
   data BLOB NOT NULL
 )`);
 
-export type Profile = { name: string; agent: "claude" | "codex" | "opencode" };
+export type Profile = { name: string; agent: "claude" | "codex" | "opencode" | "antigravity" };
 export type Conversation = { id: number; cwd: string; profile: string };
 export type Message = { id: number; author: string; kind: "text" | "tool" | "shell"; text: string };
 export type AgentSession = { session_id: string; seen_message_id: number };
@@ -111,12 +111,15 @@ export const deleteConversation = db.transaction((id: number) => {
   db.query("DELETE FROM messages WHERE conversation_id = ?").run(id);
 });
 
+const ORDER = Object.keys(AGENTS);
 // An agent that was uninstalled keeps its rows for the old conversations but cannot be chosen.
 export const listProfiles = () =>
   db
     .query<Profile, []>("SELECT * FROM profiles ORDER BY name")
     .all()
-    .filter(({ agent }) => Bun.which(agent));
+    .filter(({ agent }) => Bun.which(AGENTS[agent].program))
+    // Not by name alone: the first one is what a new user starts with, and what a reached limit offers first.
+    .sort((a, b) => ORDER.indexOf(a.agent) - ORDER.indexOf(b.agent));
 
 // Adding a profile that exists is how an account logs in again, so a duplicate is not an error.
 export const addProfile = ({ name, agent }: Profile) => db.query("INSERT OR IGNORE INTO profiles (name, agent) VALUES (?, ?)").run(name, agent);

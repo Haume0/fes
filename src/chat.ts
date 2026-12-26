@@ -15,7 +15,7 @@ import type {
   SystemPrompt,
   UsageUpdate,
 } from "@agentclientprotocol/sdk/unstable";
-import { connectAgent, killTree, sharedMcpServers } from "./agents.ts";
+import { AGENTS, connectAgent, killTree, sharedMcpServers } from "./agents.ts";
 import { db, listLimits, listProfiles, saveLimits } from "./db.ts";
 import type { AgentSession, Conversation, Limits, Message, Profile } from "./db.ts";
 import { withHistory } from "./handoff.ts";
@@ -485,10 +485,11 @@ export class Chat {
   private fail(error: unknown) {
     const { opened: profile, parts } = this.state;
     const text = errorText(error);
+    const { login } = AGENTS[profile.agent];
     const isLogin = /authentication required|not logged in|please run \/login/i.test(text);
     // Claude Code also writes an API error as its reply, so do not show the same line twice.
     if (!parts.at(-1)?.text || !text.includes(parts.at(-1)!.text.trim())) this.addPart({ author: "fes", kind: "error", text });
-    if (isLogin) this.notice(`Log in with ${profile.agent === "opencode" ? "`opencode auth login` in another terminal" : "/login"}, then send your message again.`);
+    if (isLogin) this.notice(`Log in with ${login ? `\`${login}\` in another terminal` : "/login"}, then send your message again.`);
 
     // The next message starts a fresh process, which also covers an agent that crashed.
     const broken = this.connection;

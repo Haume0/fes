@@ -18,7 +18,7 @@
 
 Every coding agent keeps its conversations to itself. Start something in Claude Code, move to Codex, and you explain it all again.
 
-In Fes the conversation belongs to you, not to the agent. Claude Code, Codex and OpenCode do the work, and you change between them in the middle of a conversation. **Heads change, the fes stays.**
+In Fes the conversation belongs to you, not to the agent. Claude Code, Codex, OpenCode and Antigravity do the work, and you change between them in the middle of a conversation. **Heads change, the fes stays.**
 
 ![Claude fixes a bug, then Codex writes the test for it in the same conversation](docs/switch.png)
 
@@ -31,6 +31,7 @@ You need [Bun](https://bun.sh) and at least one of these agents, installed and l
 - Claude Code 2.1.327 or newer
 - Codex 0.166 or newer
 - OpenCode
+- Antigravity CLI (`agy`)
 
 ```bash
 bun add -g fes-agent
@@ -88,7 +89,7 @@ An extra account has its own login and shares the rest with the installed agent:
 </details>
 
 > [!IMPORTANT]
-> Fes is not affiliated with Anthropic, OpenAI or OpenCode. Check your provider's terms before you use a subscription or several accounts through another client.
+> Fes is not affiliated with Anthropic, OpenAI, OpenCode or Google. Check your provider's terms before you use a subscription or several accounts through another client.
 
 ## Keys and commands
 
@@ -134,7 +135,7 @@ bun run typecheck
 bun test
 ```
 
-Fes is written in TypeScript with [OpenTUI](https://github.com/anomalyco/opentui) and talks to the agents over the [Agent Client Protocol](https://agentclientprotocol.com). The tests drive the interface with the real agents and a fake API, so they do not use your accounts. The OpenCode test is skipped when `opencode` is not installed.
+Fes is written in TypeScript with [OpenTUI](https://github.com/anomalyco/opentui) and talks to the agents over the [Agent Client Protocol](https://agentclientprotocol.com). The tests drive the interface with the real agents and a fake API, so they do not use your accounts. The OpenCode and Antigravity tests are skipped when `opencode` or `agy` is not installed.
 
 ## Why "Fes"?
 

@@ -27,12 +27,12 @@ if (!isAddingProfile && !["", "--continue", "profile list"].includes(command)) {
 
 // The installed agents work without any setup; "fes profile add" is only for more accounts.
 for (const agent of Object.keys(AGENTS) as (keyof typeof AGENTS)[]) {
-  if (Bun.which(agent)) addProfile({ name: agent, agent });
+  if (Bun.which(AGENTS[agent].program)) addProfile({ name: agent, agent });
 }
 
 const profiles = listProfiles();
 if (!profiles[0]) {
-  console.error("Fes found no agent. Install Claude Code, Codex or OpenCode first.");
+  console.error("Fes found no agent. Install Claude Code, Codex, OpenCode or Antigravity CLI first.");
   process.exit(1);
 }
 

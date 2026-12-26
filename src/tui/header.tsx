@@ -38,6 +38,15 @@ const AGENT_ART: Record<Profile["agent"], string[]> = {
     ".OOIIIIIOO.",
     ".OOOOOOOOO.",
   ],
+  // The arch from its logo, in one color.
+  antigravity: [
+    "..GGGGGGG..",
+    ".GGGGGGGGG.",
+    ".GGGG.GGGG.",
+    "GGGG...GGGG",
+    "GGG.....GGG",
+    "GG.......GG",
+  ],
 };
 
 const PIXELS: Record<string, string> = {
@@ -47,6 +56,7 @@ const PIXELS: Record<string, string> = {
   C: "#d97757",
   K: "#000000",
   B: "#6f7bf7",
+  G: "#34a853",
   W: "#f1ecec",
 };
 

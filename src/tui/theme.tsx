@@ -35,7 +35,7 @@ export function createColors(background: string, foreground: string) {
   // Some themes have a soft text color, and secondary text must stay behind it.
   const textContrast = contrast(foreground, background);
   // The colors of the figures in the header. OpenCode's logo has none, so it takes the text color.
-  const agents: Record<string, string> = { claude: readable("#d97757", 4.5), codex: readable("#6f7bf7", 4.5), opencode: foreground };
+  const agents: Record<string, string> = { claude: readable("#d97757", 4.5), codex: readable("#6f7bf7", 4.5), opencode: foreground, antigravity: readable("#34a853", 4.5) };
 
   return {
     text: RGBA.defaultForeground(foreground),

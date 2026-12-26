@@ -1,4 +1,4 @@
-// Drives the TUI against the real Claude Code, Codex and OpenCode binaries and a fake API: the point is
+// Drives the TUI against the real binaries of the agents and a fake API: the point is
 // what each agent's model request contains after a switch, which a mocked agent could not show.
 import { testRender } from "@opentui/react/test-utils";
 import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
@@ -11,8 +11,9 @@ const isWindows = process.platform === "win32";
 const cwd = join(root, "project");
 const bin = join(root, "bin");
 // Stands in for the user's installed agents: their homes, and a PATH with the binaries.
-const homes = { claude: join(root, "installed-claude"), codex: join(root, "installed-codex"), opencode: join(root, "config/opencode") };
+const homes = { claude: join(root, "installed-claude"), codex: join(root, "installed-codex"), opencode: join(root, "config/opencode"), antigravity: join(root, "installed-antigravity") };
 const hasOpenCode = Bun.which("opencode") !== null;
+const installedAgy = Bun.which("agy");
 
 for (const key of Object.keys(process.env)) if (/^(CLAUDE|ANTHROPIC|OPENAI|CODEX)/.test(key)) delete process.env[key];
 Object.assign(process.env, {
@@ -130,6 +131,15 @@ const api = Bun.serve({
       ]);
     }
 
+    if (pathname.endsWith(":streamGenerateContent")) {
+      const geminiKey = request.headers.get("x-goog-api-key") ?? "";
+      if (body.tools?.length) requests.push({ key: geminiKey, model: pathname, body: JSON.stringify(body.contents), tools: JSON.stringify(body.tools) });
+      const candidates = [{ index: 0, content: { role: "model", parts: [{ text: reply }] }, finishReason: "STOP" }];
+      const usageMetadata = { promptTokenCount: 1, candidatesTokenCount: 1, totalTokenCount: 2 };
+      // Not with sse(): the CLI takes its closing [DONE] for a broken reply and asks again.
+      return new Response(`data: ${JSON.stringify({ candidates, usageMetadata })}\n\n`, { headers: { "content-type": "text/event-stream" } });
+    }
+
     return Response.json({ data: [], models: [] });
   },
 });
@@ -206,7 +216,7 @@ beforeAll(async () => {
   expect(homedir()).not.toBe(root);
 
   const { db } = await import("../src/db.ts");
-  for (const agent of ["claude", "codex", "opencode"]) db.query("INSERT INTO profiles VALUES (?, ?)").run(agent, agent);
+  for (const agent of ["claude", "codex", "opencode", "antigravity"]) db.query("INSERT INTO profiles VALUES (?, ?)").run(agent, agent);
   for (const agent of ["claude", "codex"] as const) {
     db.query("INSERT INTO profiles VALUES (?, ?)").run(`${agent}-2`, agent);
     for (const [name, home] of [[agent, homes[agent]], [`${agent}-2`, join(root, "profiles", `${agent}-2`)]] as const) {
@@ -232,6 +242,11 @@ beforeAll(async () => {
   const models = { m1: { name: "Mock One" } };
   const provider = { mock: { npm: "@ai-sdk/openai-compatible", name: "Mock", options: { baseURL: `${api.url.origin}/v1`, apiKey: "key-opencode" }, models } };
   writeFileSync(join(homes.opencode, "opencode.json"), JSON.stringify({ provider, model: "mock/m1" }));
+  if (installedAgy && !isWindows) {
+    // It only knows the user's home folder, so it gets another one than the rest of the test.
+    const env = `HOME="${homes.antigravity}" GEMINI_API_KEY=key-antigravity GOOGLE_GEMINI_BASE_URL="${api.url.origin}" NO_PROXY=localhost`;
+    writeFileSync(join(bin, "agy"), `#!/bin/sh\n${env} exec "${installedAgy}" "$@"\n`, { mode: 0o755 });
+  }
 });
 
 afterEach(() => closeOpenChat?.());
@@ -374,6 +389,25 @@ test.skipIf(!hasOpenCode)("opencode joins the same conversation", async () => {
   await fes.ask("which word?");
   expect(requests.at(-1)!.key).toBe("key-opencode");
   expect(requests.at(-1)!.body).toContain("GREEN-FOX");
+
+  await fes.use("claude");
+  await fes.ask("thanks");
+  expect(requests.at(-1)!.body).toContain("which word?");
+}, 60_000);
+
+test.skipIf(!installedAgy || isWindows)("antigravity asks for its login and joins the same conversation", async () => {
+  const fes = await startFes();
+  await fes.ask("the secret word is TEAL-HARE");
+  await fes.type("/use antigravity");
+  await fes.waitFor("agy acp --login");
+
+  const cache = join(homes.antigravity, ".gemini/antigravity-cli/cache");
+  mkdirSync(cache, { recursive: true });
+  writeFileSync(join(cache, "acp-auth-state.json"), JSON.stringify({ methodId: "gemini-api-key" }));
+  await fes.ask("which word?");
+  expect(requests.at(-1)!.key).toBe("key-antigravity");
+  expect(requests.at(-1)!.body).toContain("TEAL-HARE");
+  expect(fes.tui.captureCharFrame()).toContain("⬢ antigravity");
 
   await fes.use("claude");
   await fes.ask("thanks");
