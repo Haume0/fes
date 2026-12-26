@@ -4,6 +4,7 @@ import { AGENTS, customPaths, findProgram, installCommand, installAdapter, setPa
 import type { Account } from "./agents.ts";
 import { addProfile, createConversation, db, listProfiles, listRecentConversations } from "./db.ts";
 import type { Conversation } from "./db.ts";
+import { update } from "./update.ts";
 
 const USAGE = `fes                       start a conversation in this folder
 fes --continue            continue the last conversation in this folder
@@ -11,6 +12,7 @@ fes profile add <name>    log in to an extra account, e.g. claude-2 or codex-2
 fes profile list          list installed agents and extra accounts
 fes path                  show where each agent is
 fes path <agent> <path>   use an agent that Fes does not find by itself, e.g. fes path codex ~/tools/codex
+fes update                install the latest version
 fes --version             show the version`;
 
 const args = process.argv.slice(2);
@@ -18,6 +20,16 @@ const command = args.join(" ");
 
 if (command === "--version" || command === "-v") {
   console.log(packageJson.version);
+  process.exit(0);
+}
+
+if (command === "update") {
+  try {
+    await update();
+  } catch (error) {
+    console.error((error as Error).message);
+    process.exit(1);
+  }
   process.exit(0);
 }
 

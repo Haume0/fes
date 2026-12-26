@@ -66,7 +66,7 @@ The list of agents in Fes shows the missing ones too, with how to install them. 
 fes path codex ~/tools/codex
 ```
 
-When a new version is out, Fes shows it at the top with how to get it.
+When a new version is out, Fes shows it at the top. `fes update` installs it.
 
 The first start downloads the adapters that connect Fes to Claude Code and Codex, about 100 MB, into `~/.fes`.
 

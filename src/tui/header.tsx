@@ -95,7 +95,7 @@ export function Header({ profile, session, cwd }: { profile: Profile; session: s
           {update && (
             <span fg={color.yellow}>
               {" "}
-              · v{update.version} is out: {update.command}
+              · v{update} is out: fes update
             </span>
           )}
         </text>
