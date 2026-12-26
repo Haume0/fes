@@ -20,7 +20,7 @@ export const FES_HOME = process.env.FES_HOME ?? join(homedir(), ".fes");
 const ADAPTERS = { claude: "@agentclientprotocol/claude-agent-acp", codex: "@agentclientprotocol/codex-acp" } as const;
 const adapterHome = (agent: keyof typeof ADAPTERS) => join(FES_HOME, "adapters", `${agent}-${packageJson.devDependencies[ADAPTERS[agent]]}`);
 
-function adapterFile(agent: keyof typeof ADAPTERS) {
+export function adapterFile(agent: keyof typeof ADAPTERS) {
   const file = join("node_modules", ADAPTERS[agent], "dist/index.js");
   // A clone of the repository has the adapters among its own packages.
   const own = join(import.meta.dir, "..", file);

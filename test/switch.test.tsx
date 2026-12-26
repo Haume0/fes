@@ -252,10 +252,18 @@ beforeAll(async () => {
 afterEach(() => closeOpenChat?.());
 afterAll(async () => {
   api.stop(true);
-  // Windows does not delete a file that is open.
+  // Windows does not delete a file that is open, and an agent that just ended can hold one for a moment. Bun gives up at
+  // once there, whatever maxRetries says.
   const { db } = await import("../src/db.ts");
   db.close();
-  rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return rmSync(root, { recursive: true, force: true });
+    } catch (error) {
+      if (attempt === 20) throw error;
+      await Bun.sleep(200);
+    }
+  }
 });
 
 test("the conversation survives account and agent switches", async () => {

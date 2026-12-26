@@ -36,9 +36,9 @@ jobs:
           fes --help
           cd "$(bun pm bin -g)/../install/global/node_modules/fes-agent"
           bun -e '
-            const { AGENTS, installAdapter } = await import("./src/agents.ts");
+            const { adapterFile, installAdapter } = await import("./src/agents.ts");
             for (const agent of ["claude", "codex"]) {
-              await installAdapter(agent);
-              if (!(await Bun.file(AGENTS[agent].command[1]).exists())) throw new Error(`no adapter for ${agent}`);
+              await installAdapter(agent, console.log);
+              if (!(await Bun.file(adapterFile(agent)).exists())) throw new Error(`no adapter for ${agent}`);
             }
           '
