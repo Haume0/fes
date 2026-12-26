@@ -5,7 +5,7 @@ import { writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename } from "node:path";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { AGENTS, findProgram, installAdapter, loginCommand } from "../agents.ts";
+import { AGENTS, findProgram, installAdapter, loginCommand, READ_ONLY_MODES } from "../agents.ts";
 import type { Account } from "../agents.ts";
 import { Chat } from "../chat.ts";
 import type { ChatState, Part } from "../chat.ts";
@@ -30,7 +30,7 @@ import { TranscriptPart } from "./transcript.tsx";
 // Fes commands that open a setting of the agent, by the category ACP gives it.
 const SETTING_COMMANDS = { model: "model", effort: "thought_level", permissions: "mode" };
 
-type PickerKind = "use" | "account" | "resume" | "path" | "rewind" | "config" | keyof typeof SETTING_COMMANDS;
+type PickerKind = "use" | "account" | "resume" | "path" | "rewind" | "config" | "ask" | keyof typeof SETTING_COMMANDS;
 type PickerItem = ListItem & { pick: () => void; remove?: () => void };
 
 const choicesOf = (option: SessionConfigOption | undefined): SessionConfigSelectOption[] =>
@@ -50,7 +50,7 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
   const { height } = useTerminalDimensions();
   const [chat, setChat] = useState(initial);
   const state = useSyncExternalStore(chat.subscribe, chat.getState);
-  const [picker, setPicker] = useState<{ kind: PickerKind; filter: string } | { kind: "setup"; agent: Profile["agent"] } | { kind: "message"; message: Part }>();
+  const [picker, setPicker] = useState<{ kind: PickerKind; filter: string; question?: string } | { kind: "setup"; agent: Profile["agent"] } | { kind: "message"; message: Part }>();
   const [isReviewing, setIsReviewing] = useState(false);
   const [showDetails, setShowDetails] = useState(false);
   const [login, setLogin] = useState<Account>();
@@ -91,6 +91,14 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
     }
     if (command === "clear" || command === "new") return openConversation(createConversation(cwd, state.profile.name));
     if (command === "config" || command === "settings") return setPicker({ kind: "config", filter: "" });
+    if (/^\/ask(\s|$)/.test(text)) {
+      const [, name, question] = text.match(/^\/ask\s*(\S*)\s*([\s\S]*)$/)!;
+      const other = profiles.find((profile) => profile.name === name);
+      if (!other) return setPicker({ kind: "ask", filter: "", question: text.slice(4).trim() });
+      if (!READ_ONLY_MODES[other.agent]) return chat.notice(`${name} cannot be asked yet, because Fes cannot make sure that it only reads.`);
+      if (question) return chat.send(text);
+      return writeInput(`/ask ${name} `);
+    }
     if (command === "rewind" || command === "undo") return openRewind();
     if (command === "use" || command === "account" || command === "resume" || command === "path" || (command && command in SETTING_COMMANDS)) {
       const kind = command as PickerKind;
@@ -111,8 +119,11 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
 
   async function rewind(message: Part, what: { code: boolean; conversation: boolean }) {
     setPicker(undefined);
-    if (!(await chat.rewind(message, what)) || !what.conversation) return;
-    input.current!.setText(message.text);
+    if ((await chat.rewind(message, what)) && what.conversation) writeInput(message.text);
+  }
+
+  function writeInput(text: string) {
+    input.current!.setText(text);
     input.current!.gotoBufferEnd();
   }
 
@@ -170,7 +181,7 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
     if (!isAway.current || (isBusy && !request)) return;
     const news = request ? "is waiting for you" : state.connection === "failed" ? "stopped with an error" : "is done";
     // Other terminals at least get the bell, which most show on the tab or in the dock.
-    if (!renderer.triggerNotification(`${state.opened.name} ${news}`, `Fes · ${basename(cwd)}`)) writeSync(1, "\x07");
+    if (!renderer.triggerNotification(`${state.asked ?? state.opened.name} ${news}`, `Fes · ${basename(cwd)}`)) writeSync(1, "\x07");
   }, [isBusy, request?.id]);
 
   useKeyboard((key) => {
@@ -335,6 +346,17 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
         .map((agent) => ({ name: agent, description: "not found · enter to install it or set its path", pick: () => setPicker({ kind: "setup", agent }) }));
       return [...agents, ...missing, ...newAccounts];
     }
+    if (kind === "ask") {
+      const question = picker && "question" in picker ? picker.question : "";
+      return profiles
+        .filter(({ agent }) => READ_ONLY_MODES[agent])
+        .map(({ name }) => ({
+          name,
+          description: describeLimits(state.limits[name], name === state.opened.name),
+          markColor: color.agent(name),
+          pick: () => (question ? chat.send(`/ask ${name} ${question}`) : writeInput(`/ask ${name} `)),
+        }));
+    }
     if (kind === "path") {
       return (Object.keys(AGENTS) as Profile["agent"][]).map((agent) => ({
         name: agent,
@@ -444,7 +466,7 @@ function Picker({
 
 function Status({ state }: { state: ChatState }) {
   const { color } = useTheme();
-  const { plan, turnStartedAt, connection, opened, profile, requests, queue, canSteer } = state;
+  const { plan, turnStartedAt, connection, opened, profile, requests, queue, canSteer, asked } = state;
   const isBusy = turnStartedAt !== undefined || (connection === "opening" && opened.name === profile.name);
   const [tick, setTick] = useState(0);
   useEffect(() => {
@@ -478,12 +500,12 @@ function Status({ state }: { state: ChatState }) {
           → {text.replaceAll("\n", " ")} (next)
         </text>
       ))}
-      {turnStartedAt && !canSteer && queue.some((text) => !/^[!/]/.test(text)) && readSettings().followUp === "steer" && (
+      {turnStartedAt && !asked && !canSteer && queue.some((text) => !/^[!/]/.test(text)) && readSettings().followUp === "steer" && (
         <text fg={color.accent}>{opened.name} cannot be steered, so this waits until the reply is done.</text>
       )}
       <text fg={color.text}>
-        <span fg={color.agent(profile.name, tick % 2 === 0)}>⬢ </span>
-        <strong>{requests.length > 0 ? "Waiting for you" : turnStartedAt ? "Working" : `Opening ${profile.name}`}</strong>
+        <span fg={color.agent((turnStartedAt && asked) || profile.name, tick % 2 === 0)}>⬢ </span>
+        <strong>{requests.length > 0 ? "Waiting for you" : turnStartedAt ? (asked ? `${asked} is answering` : "Working") : `Opening ${profile.name}`}</strong>
         {turnStartedAt && (
           <span fg={color.faint}>
             {" "}

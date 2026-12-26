@@ -118,7 +118,9 @@ const api = Bun.serve({
       }
       return sse([
         { type: "response.created", response: { id: "r1" } },
-        { type: "response.output_item.done", item: { type: "message", role: "assistant", id: "m1", content: [{ type: "output_text", text: reply }] } },
+        input.includes("CODEX-WRITE") && !input.includes("function_call_output")
+          ? { type: "response.output_item.done", item: { type: "function_call", id: "f1", call_id: "call_1", name: "exec_command", arguments: JSON.stringify({ cmd: "echo hi > note.txt" }) } }
+          : { type: "response.output_item.done", item: { type: "message", role: "assistant", id: "m1", content: [{ type: "output_text", text: reply }] } },
         { type: "response.completed", response: { id: "r1", usage: { input_tokens: 1, input_tokens_details: null, output_tokens: 1, output_tokens_details: null, total_tokens: 2 } } },
       ], {
         "x-codex-primary-used-percent": "71",
@@ -1051,3 +1053,85 @@ async function steers(agent: string) {
   expect(requests.at(-1)!.body).toContain("MANGO");
   expect(requests.at(-1)!.body).toContain("and now?");
 }
+
+test("another agent answers a question without changing anything", async () => {
+  await $`git init -q ${cwd}`.quiet();
+  const { tui, waitFor, type, ask, goBack } = await startFes();
+  await ask("the secret word is TEAL-HARE");
+  await type("/ask codex CODEX-WRITE is it right?");
+  await waitFor("codex is answering");
+  let frame = await waitFor("is answering", true);
+  expect(frame).toMatch(/⬢ codex · asked[^]*✗ echo hi > note.txt[^]*reply \d+/);
+  expect(existsSync(join(cwd, "note.txt"))).toBe(false);
+  expect(requests.at(-1)!.key).toBe("key-codex");
+  expect(requests.at(-1)!.body).toContain("TEAL-HARE");
+  const answer = `reply ${requests.length}`;
+
+  // The opened agent keeps its session and hears what was asked and answered.
+  await ask("so fix it");
+  expect(requests.at(-1)!.key).toBe("key-claude");
+  expect(requests.at(-1)!.body).toContain("CODEX-WRITE is it right?");
+  expect(requests.at(-1)!.body).toContain(answer);
+  expect(requests.at(-1)!.body.split("TEAL-HARE")).toHaveLength(2);
+
+  // Without a name the list opens and the question waits.
+  await type("/ask who is best?");
+  await waitFor("type to filter");
+  await tui.mockInput.typeText("claude-2");
+  await waitFor("→ ⬢ claude-2");
+  tui.mockInput.pressEnter();
+  await waitFor("claude-2 is answering");
+  await waitFor("is answering", true);
+  expect(requests.at(-1)!.key).toBe("key-claude-2");
+  expect(requests.at(-1)!.body).toContain("who is best?");
+  await type("/ask antigravity hello");
+  await waitFor("antigravity cannot be asked yet");
+
+  // Even an edit that the user's own settings allow.
+  const settings = join(homes.claude, "settings.json");
+  const before = readFileSync(settings, "utf8");
+  writeFileSync(settings, JSON.stringify({ ...JSON.parse(before), permissions: { defaultMode: "acceptEdits", allow: ["Write", "Edit", "Bash"] } }));
+  await type("/ask claude CREATE-FILE please");
+  await waitFor("claude is answering");
+  frame = await waitFor("is answering", true);
+  writeFileSync(settings, before);
+  expect(frame).toContain("⬢ claude · asked");
+  expect(existsSync(join(cwd, "note.txt"))).toBe(false);
+
+  await goBack(0, "Conversation only");
+  await waitFor("Opening", true);
+  expect(tui.captureCharFrame()).toMatch(/│ → \/ask claude CREATE-FILE please/);
+}, 60_000);
+
+test("a question to another agent waits for the reply and can be stopped", async () => {
+  const { tui, waitFor, type, ask } = await startFes();
+  await type("SLOW-REPLY please");
+  await waitFor("The first ha");
+  isWaitDue = true;
+  await type("/ask codex WAIT-A-BIT");
+  await waitFor("→ /ask codex WAIT-A-BIT (next)");
+  await waitFor("codex is answering");
+  await type("and then KIWI");
+  await waitFor("→ and then KIWI (next)");
+  await Bun.sleep(1000);
+  tui.mockInput.pressEscape();
+  await waitFor("Stopped");
+  await waitFor("KIWI (next)", true);
+  await waitFor("Working", true);
+  expect(requests.at(-1)!.key).toBe("key-claude");
+  expect(requests.at(-1)!.body).toContain("KIWI");
+  await ask("still there?");
+}, 60_000);
+
+test.skipIf(!hasOpenCode)("opencode only gets tools that read when it is asked", async () => {
+  const { waitFor, type } = await startFes();
+  const file = join(homes.opencode, "opencode.json");
+  const before = readFileSync(file, "utf8");
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(before), permission: { "*": "allow" }, agent: { plan: { permission: { "*": "allow" } } } }));
+  await type("/ask opencode is it right?");
+  await waitFor("opencode is answering");
+  await waitFor("is answering", true);
+  writeFileSync(file, before);
+  const tools: { function: { name: string } }[] = JSON.parse(requests.at(-1)!.tools);
+  expect(tools.map((tool) => tool.function.name).sort()).toEqual(["glob", "grep", "read"]);
+}, 60_000);

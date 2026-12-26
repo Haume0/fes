@@ -13,6 +13,7 @@ import { useTheme } from "./theme.tsx";
 
 const FES_COMMANDS = [
   { name: "use", description: "Continue with another agent or account" },
+  { name: "ask", description: "Ask another agent a question; it reads the project but changes nothing" },
   { name: "account", description: "Add another Claude Code or Codex account" },
   { name: "path", description: "Set where an agent is installed" },
   { name: "login", description: "Log in to this agent again" },

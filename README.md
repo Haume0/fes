@@ -89,6 +89,14 @@ The list shows how much of each limit is used and when it resets. When you reach
 
 A different agent gets the original messages, not a summary. It sees which tools ran but not their full output, and nothing of the other agent's thinking. In a very long conversation the oldest messages are left out.
 
+## A second opinion
+
+`/ask codex is this right?` asks another agent or account without switching to it. It reads the conversation and the project and answers once. Your agent sees the answer with your next message, so you can go on with "fix that".
+
+- It cannot change your files, whatever you allow in its own settings. Claude Code and Codex can still run commands that only read, such as `git diff`. OpenCode can only read and search files.
+- Every question starts a new session with the whole conversation and counts towards the limit of that account.
+- `/ask` alone shows the list. Antigravity is not in it yet.
+
 ## Reviewing changes
 
 Press `↓` to go through everything that is not committed, file by file, with the agent that changed it.
@@ -148,6 +156,7 @@ An extra account has its own login and shares the rest with the installed agent:
 | `ctrl+o` | show diffs and command output in the conversation |
 | `shift+enter`, `alt+enter` or `ctrl+j` | new line |
 | `ctrl+c` | stop or clear the input; twice to leave |
+| `/ask codex is this right?` | ask another agent without switching to it |
 | `/use codex` | go straight to an agent or account |
 | `/resume`, `/clear` | open an earlier conversation, start a new one; `ctrl+d` in the list deletes one |
 | `/config` | the settings of Fes, such as what a message does while an agent works |

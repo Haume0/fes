@@ -135,6 +135,7 @@ export const TranscriptPart = memo(function TranscriptPart({
       {isNewAuthor && (
         <text fg={color.muted} marginBottom={1}>
           <span fg={color.agent(part.author)}>⬢</span> {part.author}
+          {previous?.author === "user" && previous.text.startsWith("/ask ") && " · asked"}
         </text>
       )}
       {part.kind === "tool" ? (

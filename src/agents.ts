@@ -226,6 +226,17 @@ export function killTree(child: Bun.Subprocess) {
   }
 }
 
+// The modes in which an agent only reads, as long as its requests for more are declined. Antigravity is not here,
+// because nothing shows yet that its plan mode changes nothing.
+export const READ_ONLY_MODES: Partial<Record<Profile["agent"], string>> = { claude: "plan", codex: "read-only", opencode: "plan" };
+
+// The plan mode of OpenCode can still write with a shell command, and the user's own settings can allow more. These come
+// after those and leave only the tools that read, without the files with secrets that OpenCode asks about by default.
+function readOnlyOpenCode() {
+  const permission = { "*": "deny", read: { "*": "allow", "*.env": "deny", "*.env.*": "deny" }, glob: "allow", grep: "allow" };
+  return { OPENCODE_CONFIG_CONTENT: JSON.stringify({ ...JSON.parse(process.env.OPENCODE_CONFIG_CONTENT ?? "{}"), permission, agent: { plan: { permission } } }) };
+}
+
 export async function connectAgent(
   profile: Profile,
   handlers: {
@@ -234,12 +245,13 @@ export async function connectAgent(
     onPermission: (request: RequestPermissionRequest) => Promise<RequestPermissionResponse>;
     onQuestion: (request: CreateElicitationRequest) => Promise<CreateElicitationResponse>;
   },
+  isReadOnly = false,
 ) {
   // Again at every start, because settings can be added to the installed agent after the account was.
   if (profile.name !== profile.agent) createAccountHome(profile as Account);
   mkdirSync(join(FES_HOME, "logs"), { recursive: true });
   const child = Bun.spawn(agentCommand(profile.agent), {
-    env: profileEnv(profile),
+    env: { ...profileEnv(profile), ...(isReadOnly && profile.agent === "opencode" && readOnlyOpenCode()) },
     stdin: "pipe",
     stdout: "pipe",
     stderr: Bun.file(join(FES_HOME, "logs", `${profile.name}.log`)),
