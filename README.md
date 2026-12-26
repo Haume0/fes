@@ -124,6 +124,8 @@ An extra account has its own login and shares the rest with the installed agent:
 
 You can keep typing while the agent works. Messages and `!` commands wait until it finishes.
 
+When you are in another window, Fes sends a notification as soon as the agent is done or waits for your answer. In a terminal without notifications it rings the bell.
+
 ## Development
 
 ```bash

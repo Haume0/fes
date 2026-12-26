@@ -1,7 +1,9 @@
 import type { SessionConfigOption, SessionConfigSelectOption } from "@agentclientprotocol/sdk/unstable";
 import type { ScrollBoxRenderable, TextareaRenderable } from "@opentui/core";
 import { flushSync, useKeyboard, useRenderer, useSelectionHandler, useTerminalDimensions } from "@opentui/react";
+import { writeSync } from "node:fs";
 import { homedir } from "node:os";
+import { basename } from "node:path";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { AGENTS } from "../agents.ts";
 import type { Account } from "../agents.ts";
@@ -110,6 +112,27 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
     const timer = setTimeout(() => setPressed(undefined), 2000);
     return () => clearTimeout(timer);
   }, [pressed]);
+
+  // Stays false in a terminal that does not report its focus, and then there are no notifications.
+  const isAway = useRef(false);
+  useEffect(() => {
+    const leave = () => void (isAway.current = true);
+    const comeBack = () => void (isAway.current = false);
+    renderer.on("blur", leave);
+    renderer.on("focus", comeBack);
+    return () => {
+      renderer.off("blur", leave);
+      renderer.off("focus", comeBack);
+    };
+  }, [renderer]);
+
+  const isBusy = isWorking || state.queue.length > 0;
+  useEffect(() => {
+    if (!isAway.current || (isBusy && !request)) return;
+    const news = request ? "is waiting for you" : state.connection === "failed" ? "stopped with an error" : "is done";
+    // Other terminals at least get the bell, which most show on the tab or in the dock.
+    if (!renderer.triggerNotification(`${state.opened.name} ${news}`, `Fes · ${basename(cwd)}`)) writeSync(1, "\x07");
+  }, [isBusy, request?.id]);
 
   useKeyboard((key) => {
     // The review has its own keys; esc there must not stop the agent behind it.

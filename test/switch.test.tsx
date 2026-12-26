@@ -433,6 +433,29 @@ test("an edit waits for permission and the next agent hears about it", async () 
   expect(requests.at(-1)!.body).toContain("note.txt");
 }, 60_000);
 
+test("a notification comes when the agent waits or is done, but only in another window", async () => {
+  rmSync(join(cwd, "note.txt"), { force: true });
+  const fes = await startFes();
+  const notifications: string[] = [];
+  fes.tui.renderer.triggerNotification = (message, title) => notifications.push(`${title}: ${message}`) > 0;
+  await fes.ask("hello");
+  expect(notifications).toEqual([]);
+
+  await fes.type("CREATE-FILE please");
+  fes.tui.renderer.emit("blur");
+  await fes.waitFor("Allow this?");
+  expect(notifications).toEqual(["Fes · project: claude is waiting for you"]);
+  await Bun.sleep(600);
+  fes.tui.mockInput.pressKey("1");
+  await fes.waitFor("1 file edited");
+  await fes.waitFor("Working", true);
+  expect(notifications.slice(1)).toEqual(["Fes · project: claude is done"]);
+
+  fes.tui.renderer.emit("focus");
+  await fes.ask("thanks");
+  expect(notifications).toHaveLength(2);
+}, 60_000);
+
 test("the changes can be reviewed while the agent works, without answering it", async () => {
   await Bun.$`git init -q`.cwd(cwd);
   rmSync(join(cwd, "note.txt"), { force: true });
