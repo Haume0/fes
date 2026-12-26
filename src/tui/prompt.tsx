@@ -24,6 +24,7 @@ const FES_COMMANDS = [
   { name: "diff", description: "Review the changes that are not committed" },
   { name: "rewind", alias: "undo", description: "Go back to an earlier message, with or without the code" },
   { name: "resume", alias: "continue", description: "Open or delete an earlier conversation in this folder" },
+  { name: "cd", description: "Move this conversation to another folder, like /cd ../website" },
   { name: "rename", description: "Give this conversation a name" },
   { name: "clear", alias: "new", description: "Start a new conversation" },
   { name: "help", description: "Show the shortcuts" },

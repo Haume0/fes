@@ -1135,3 +1135,92 @@ test.skipIf(!hasOpenCode)("opencode only gets tools that read when it is asked",
   const tools: { function: { name: string } }[] = JSON.parse(requests.at(-1)!.tools);
   expect(tools.map((tool) => tool.function.name).sort()).toEqual(["glob", "grep", "read"]);
 }, 60_000);
+
+test("a conversation of another project opens only from the list of all projects", async () => {
+  const { createConversation, db } = await import("../src/db.ts");
+  const add = (folder: string, text: string) => {
+    const { id } = createConversation(folder, "claude");
+    db.query("INSERT INTO messages (conversation_id, author, text, created_at) VALUES (?, 'user', ?, ?)").run(id, text, Date.now());
+  };
+  const other = join(root, "other-project");
+  mkdirSync(other);
+  add(other, "ELSEWHERE question");
+  add(join(root, "gone-project"), "GONE question");
+
+  const { tui, waitFor, type, ask } = await startFes();
+  await ask("HERE question");
+  await type("/resume");
+  expect(await waitFor("ctrl+a all projects")).not.toContain("ELSEWHERE");
+  tui.mockInput.pressKey("a", { ctrl: true });
+  const frame = await waitFor("resume in any project");
+  expect(frame).toMatch(/HERE question .*project · now[^]*GONE question .*gone-project[^]*ELSEWHERE question .*other-project/);
+  tui.mockInput.pressKey("a", { ctrl: true });
+  await waitFor("ELSEWHERE", true);
+  tui.mockInput.pressKey("a", { ctrl: true });
+
+  // Its folder is gone, so it can only come here.
+  await tui.mockInput.typeText("gone-pro");
+  await waitFor("ELSEWHERE", true);
+  tui.mockInput.pressEnter();
+  expect(await waitFor("it belongs to another folder")).not.toContain("Go to its folder");
+  tui.mockInput.pressEnter();
+  await waitFor(`Moved from ${join(root, "gone-project")} to ${cwd}`);
+  await waitFor("Opening", true);
+  await ask("what did I ask?");
+  expect(requests.at(-1)!.body).toContain("GONE question");
+
+  await type("/resume");
+  await waitFor("ctrl+a all projects");
+  tui.mockInput.pressKey("a", { ctrl: true });
+  await waitFor("ELSEWHERE");
+  await tui.mockInput.typeText("other-pro");
+  await waitFor("resume in any project other-pro");
+  tui.mockInput.pressEnter();
+  await waitFor("→ Go to its folder");
+  tui.mockInput.pressEnter();
+  await waitFor("→ ELSEWHERE question");
+  await waitFor("Opening", true);
+  await ask("where are you?");
+  expect(requests.at(-1)!.body).toContain("ELSEWHERE question");
+  await type("!pwd");
+  await waitFor("Working", true);
+  expect(tui.captureCharFrame()).toMatch(/! pwd\s+│ ?.*other-project/);
+}, 60_000);
+
+test("a conversation moves to another folder with its agent", () => moves("claude"), 60_000);
+test("a conversation moves to another folder with codex", () => moves("codex"), 60_000);
+test.skipIf(!hasOpenCode)("a conversation moves to another folder with opencode", () => moves("opencode"), 60_000);
+
+async function moves(agent: string) {
+  const target = join(root, "new home");
+  mkdirSync(target, { recursive: true });
+  await $`git init -q ${cwd} && git init -q ${target}`.quiet();
+  const { tui, waitFor, type, ask, use, goBack } = await startFes();
+  if (agent !== "claude") await use(agent);
+  await ask("remember PAPAYA");
+  await type("!echo old > made-before.txt");
+  await waitFor("Working", true);
+
+  await type("/cd ../nowhere");
+  await waitFor(`There is no folder ${join(root, "nowhere")}`);
+  await type("/cd ../new\\ home");
+  await waitFor(`Moved from ${cwd} to ${target}`);
+  await waitFor("Opening", true);
+  await ask("where are you?");
+  const { body, key } = requests.at(-1)!;
+  expect(key).toBe(`key-${agent}`);
+  expect(body).toContain("PAPAYA");
+  expect(body).toContain(`Moved from ${cwd} to ${target}`);
+  if (agent !== "opencode") expect(body).toMatch(new RegExp(agent === "claude" ? `Primary working directory: ${target}` : `<cwd>${target}</cwd>`));
+  await type("!echo new > made-after.txt");
+  await waitFor("Working", true);
+  expect(existsSync(join(target, "made-after.txt"))).toBe(true);
+
+  // The copies of the old project must not be written into this one.
+  const frame = await goBack(1, "Conversation only");
+  expect(frame).toContain("Fes has no copy for some of these replies");
+  await waitFor("Opening", true);
+  expect(existsSync(join(target, "made-before.txt"))).toBe(false);
+  expect(existsSync(join(target, "made-after.txt"))).toBe(true);
+  expect(tui.captureCharFrame()).toContain("remember PAPAYA");
+}

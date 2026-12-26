@@ -29,8 +29,9 @@ export type Part = {
   author: string;
   // A notice is Fes talking to the user. It is shown but is not part of the conversation.
   // The text of a shell part is the command on the first line and then its output.
-  // An undo is the user taking back changes of the agents, who have to know about it.
-  kind: "text" | "tool" | "shell" | "undo" | "notice" | "error";
+  // An undo is the user taking back changes of the agents, who have to know about it. So do they when the user moves the
+  // conversation to another folder.
+  kind: "text" | "tool" | "shell" | "undo" | "move" | "notice" | "error";
   text: string;
   toolCallId?: string;
   messageId?: string;

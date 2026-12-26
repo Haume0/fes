@@ -64,15 +64,19 @@ export const customPaths = (): Partial<Record<Profile["agent"], string>> => (exi
 // An agent that is no longer at its own path can still be on the PATH.
 export const findProgram = (agent: Profile["agent"]) => Bun.which(customPaths()[agent] ?? "") ?? Bun.which(AGENTS[agent].program);
 
-// Takes what a file manager or a terminal gives: the program or its folder, with quotes, "~" or escaped spaces.
-// "default" goes back to the PATH. Changes nothing and returns null when there is no such program.
+// Takes what a file manager or a terminal gives, with quotes, "~" or escaped spaces.
+export function typedPath(input: string, base = process.cwd()) {
+  const typed = input.trim().replace(/^(["'])(.*)\1$/, "$2").replace(/^~(?=$|[/\\])/, homedir());
+  return resolve(base, process.platform === "win32" ? typed : typed.replace(/\\(.)/g, "$1"));
+}
+
+// Takes the program or its folder. "default" goes back to the PATH. Changes nothing and returns null when there is no such program.
 export function setPath(agent: Profile["agent"], input: string) {
   const paths = customPaths();
   if (input.trim() === "default") {
     delete paths[agent];
   } else {
-    const typed = input.trim().replace(/^(["'])(.*)\1$/, "$2").replace(/^~(?=[/\\])/, homedir());
-    const path = resolve(process.platform === "win32" ? typed : typed.replace(/\\(.)/g, "$1"));
+    const path = typedPath(input);
     const program = statSync(path, { throwIfNoEntry: false })?.isDirectory() ? Bun.which(AGENTS[agent].program, { PATH: path }) : Bun.which(path);
     if (!program) return null;
     paths[agent] = program;

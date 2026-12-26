@@ -97,7 +97,7 @@ db.run(`CREATE TABLE IF NOT EXISTS images (
 
 export type Profile = { name: string; agent: "claude" | "codex" | "opencode" | "antigravity" };
 export type Conversation = { id: number; cwd: string; profile: string };
-export type Message = { id: number; author: string; kind: "text" | "tool" | "shell" | "undo"; text: string };
+export type Message = { id: number; author: string; kind: "text" | "tool" | "shell" | "undo" | "move"; text: string };
 export type AgentSession = { agent: Profile["agent"]; session_id: string; seen_message_id: number };
 export type Turn = { message_id: number; agent: Profile["agent"] | null; before: string | null; after: string | null; session_id: string | null; cursor: string | null; seen_message_id: number | null };
 // isPlan is false for a limit on one model or on extra usage, which only matters once it runs out.
@@ -106,16 +106,17 @@ export type Limits = { windows: LimitWindow[]; updatedAt: number };
 export type RecentConversation = Conversation & { title: string; updated_at: number };
 
 // Opening Fes and leaving without a message also creates a conversation; those have no title and drop out.
-export const listRecentConversations = (cwd: string) =>
+// Without a folder these are the conversations of all projects.
+export const listRecentConversations = (cwd?: string) =>
   db
-    .query<RecentConversation, [string]>(
+    .query<RecentConversation, [string | null]>(
       `SELECT c.id, c.cwd, c.profile, COALESCE(c.title, first.text) AS title, MAX(m.created_at) AS updated_at
        FROM conversations c
        JOIN messages m ON m.conversation_id = c.id
        JOIN messages first ON first.id = (SELECT MIN(id) FROM messages WHERE conversation_id = c.id AND author = 'user')
-       WHERE c.cwd = ? GROUP BY c.id ORDER BY MAX(m.id) DESC LIMIT 50`,
+       WHERE ?1 IS NULL OR c.cwd = ?1 GROUP BY c.id ORDER BY MAX(m.id) DESC LIMIT 200`,
     )
-    .all(cwd);
+    .all(cwd ?? null);
 
 // A shell message is the command and its output; only the command can be run again.
 export const listPrompts = (cwd: string) =>
@@ -132,6 +133,18 @@ export const createConversation = (cwd: string, profile: string) =>
   db.query<Conversation, [string, string]>("INSERT INTO conversations (cwd, profile) VALUES (?, ?) RETURNING *").get(cwd, profile)!;
 
 export const renameConversation = (id: number, title: string) => db.query("UPDATE conversations SET title = ? WHERE id = ?").run(title, id);
+
+// The agents start again from the messages, because their own sessions belong to the old folder. So do the copies of the
+// files, which going back would otherwise write into the new one.
+export const moveConversation = db.transaction((id: number, from: string, to: string) => {
+  db.query("DELETE FROM agent_sessions WHERE conversation_id = ?").run(id);
+  db.query("DELETE FROM turns WHERE message_id IN (SELECT id FROM messages WHERE conversation_id = ?)").run(id);
+  db.query("UPDATE conversations SET cwd = ?, undos = NULL WHERE id = ?").run(to, id);
+  db.query(
+    `INSERT INTO messages (conversation_id, author, kind, text, created_at)
+     SELECT ?1, 'fes', 'move', ?2, ?3 WHERE EXISTS (SELECT 1 FROM messages WHERE conversation_id = ?1)`,
+  ).run(id, `Moved from ${from} to ${to}`, Date.now());
+});
 
 // The empty row stays, and drops out of the list like any conversation without a message: SQLite would give its id to
 // the next conversation, and another window that still has this one open would write into that.

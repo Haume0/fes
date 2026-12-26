@@ -1,15 +1,15 @@
 import type { SessionConfigOption, SessionConfigSelectOption } from "@agentclientprotocol/sdk/unstable";
 import type { ScrollBoxRenderable, TextareaRenderable } from "@opentui/core";
 import { flushSync, useKeyboard, useRenderer, useSelectionHandler, useTerminalDimensions } from "@opentui/react";
-import { writeSync } from "node:fs";
+import { existsSync, realpathSync, statSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename } from "node:path";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { AGENTS, findProgram, installAdapter, loginCommand, READ_ONLY_MODES } from "../agents.ts";
+import { AGENTS, findProgram, installAdapter, loginCommand, READ_ONLY_MODES, typedPath } from "../agents.ts";
 import type { Account } from "../agents.ts";
 import { Chat } from "../chat.ts";
 import type { ChatState, Part } from "../chat.ts";
-import { addProfile, createConversation, deleteConversation, listProfiles, listRecentConversations, renameConversation } from "../db.ts";
+import { addProfile, createConversation, deleteConversation, listProfiles, listRecentConversations, moveConversation, renameConversation } from "../db.ts";
 import type { Conversation, Profile } from "../db.ts";
 import { readSettings, saveSettings } from "../settings.ts";
 import { deleteSnapshots, nameFiles } from "../snapshots.ts";
@@ -30,7 +30,7 @@ import { TranscriptPart } from "./transcript.tsx";
 // Fes commands that open a setting of the agent, by the category ACP gives it.
 const SETTING_COMMANDS = { model: "model", effort: "thought_level", permissions: "mode" };
 
-type PickerKind = "use" | "account" | "resume" | "path" | "rewind" | "config" | "ask" | keyof typeof SETTING_COMMANDS;
+type PickerKind = "use" | "account" | "resume" | "path" | "rewind" | "config" | "ask" | "folder" | keyof typeof SETTING_COMMANDS;
 type PickerItem = ListItem & { pick: () => void; remove?: () => void };
 
 const choicesOf = (option: SessionConfigOption | undefined): SessionConfigSelectOption[] =>
@@ -50,7 +50,7 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
   const { height } = useTerminalDimensions();
   const [chat, setChat] = useState(initial);
   const state = useSyncExternalStore(chat.subscribe, chat.getState);
-  const [picker, setPicker] = useState<{ kind: PickerKind; filter: string; question?: string } | { kind: "setup"; agent: Profile["agent"] } | { kind: "message"; message: Part }>();
+  const [picker, setPicker] = useState<{ kind: PickerKind; filter: string; question?: string; isEverywhere?: boolean; conversation?: Conversation } | { kind: "setup"; agent: Profile["agent"] } | { kind: "message"; message: Part }>();
   const [isReviewing, setIsReviewing] = useState(false);
   const [showDetails, setShowDetails] = useState(false);
   const [login, setLogin] = useState<Account>();
@@ -73,6 +73,12 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
     setChat(new Chat(conversation));
   }
 
+  function moveTo(folder: string, conversation: Conversation) {
+    moveConversation(conversation.id, conversation.cwd, folder);
+    deleteSnapshots(conversation.id);
+    openConversation({ ...conversation, cwd: folder });
+  }
+
   function submit(input: string) {
     transcript.current?.scrollTo(transcript.current.scrollHeight);
     const text = input.replace(/^\/btw(?=\s|$)/, "/ask");
@@ -89,6 +95,15 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
       if (!argument.trim()) return chat.notice("Write the name after the command, like /rename checkout bug");
       renameConversation(chat.conversation.id, argument.trim());
       return chat.notice(`This conversation is now called "${argument.trim()}"`);
+    }
+    if (command === "cd") {
+      if (isBusy) return chat.notice("Stop the reply with esc before moving the conversation.");
+      if (!argument.trim()) return chat.notice("Write the folder after the command, like /cd ../website");
+      const path = typedPath(argument, cwd);
+      if (!statSync(path, { throwIfNoEntry: false })?.isDirectory()) return chat.notice(`There is no folder ${path}`);
+      // The same form as the folder Fes starts in, so that the list of this folder finds it.
+      const folder = realpathSync(path);
+      return folder === cwd ? chat.notice("This conversation is already there.") : moveTo(folder, { ...chat.conversation, profile: state.profile.name });
     }
     if (command === "clear" || command === "new") return openConversation(createConversation(cwd, state.profile.name));
     if (command === "config" || command === "settings") return setPicker({ kind: "config", filter: "" });
@@ -262,11 +277,14 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
       )}
       {!request && !login && picker && picker.kind !== "setup" && picker.kind !== "message" && (
         <Picker
-          title={picker.kind === "use" ? "agent" : picker.kind === "rewind" ? "go back to before" : picker.kind}
+          key={picker.kind}
+          title={picker.kind === "use" ? "agent" : picker.kind === "rewind" ? "go back to before" : picker.kind === "folder" ? "it belongs to another folder" : picker.isEverywhere ? "resume in any project" : picker.kind}
           initialFilter={picker.filter}
           items={pickerItems(picker.kind)}
           isOpening={state.connection === "opening"}
           onClose={() => setPicker(undefined)}
+          isEverywhere={picker.isEverywhere}
+          onEverywhere={picker.kind === "resume" ? () => setPicker({ ...picker, isEverywhere: !picker.isEverywhere }) : undefined}
         />
       )}
       <Prompt
@@ -365,6 +383,13 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
         pick: () => setPicker({ kind: "setup", agent }),
       }));
     }
+    if (kind === "folder") {
+      const { conversation } = picker as { conversation: Conversation };
+      return [
+        ...(existsSync(conversation.cwd) ? [{ name: "Go to its folder", description: conversation.cwd.replace(homedir(), "~"), pick: () => openConversation(conversation) }] : []),
+        { name: "Move it here", description: cwd.replace(homedir(), "~"), pick: () => moveTo(cwd, conversation) },
+      ];
+    }
     if (kind === "config") {
       const settings = readSettings();
       const isSteer = settings.followUp === "steer";
@@ -388,12 +413,14 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
       ];
     }
     if (kind === "resume") {
-      return listRecentConversations(cwd).map((conversation) => ({
+      const isEverywhere = picker && "isEverywhere" in picker && picker.isEverywhere;
+      return listRecentConversations(isEverywhere ? undefined : cwd).map((conversation) => ({
         name: conversation.title.replaceAll("\n", " "),
-        description: `${timeAgo(conversation.updated_at)} · ${conversation.profile}`,
+        description: [isEverywhere && conversation.cwd.replace(homedir(), "~"), timeAgo(conversation.updated_at), conversation.profile].filter(Boolean).join(" · "),
         isCurrent: conversation.id === chat.conversation.id,
         markColor: color.agent(conversation.profile, conversation.id === chat.conversation.id),
-        pick: () => openConversation(conversation),
+        // The agent must not work in another project just because of a wrong row.
+        pick: () => (conversation.cwd === cwd ? openConversation(conversation) : setPicker({ kind: "folder", filter: "", conversation })),
         remove: () => {
           const isOpen = conversation.id === chat.conversation.id;
           // The rest of the reply would be saved after the delete.
@@ -422,18 +449,27 @@ function Picker({
   items,
   isOpening,
   onClose,
+  isEverywhere,
+  onEverywhere,
 }: {
   title: string;
   initialFilter: string;
   items: PickerItem[];
   isOpening: boolean;
   onClose: () => void;
+  isEverywhere?: boolean;
+  onEverywhere?: () => void;
 }) {
   const { color } = useTheme();
   const [filter, setFilter] = useState(initialFilter);
-  const visible = items.filter((item) => item.name.toLowerCase().includes(filter.toLowerCase()));
+  // Among all projects the name of the folder finds a conversation too.
+  const visible = items.filter(({ name, description }) => (isEverywhere ? `${name} ${description}` : name).toLowerCase().includes(filter.toLowerCase()));
   useKeyboard((key) => {
     if (key.name === "escape") onClose();
+    if (key.ctrl && key.name === "a" && onEverywhere) {
+      key.preventDefault();
+      onEverywhere();
+    }
   });
 
   return (
@@ -444,14 +480,14 @@ function Picker({
         </text>
         <input focused flexGrow={1} textColor={color.text} cursorColor={color.text} value={initialFilter} placeholder="type to filter" placeholderColor={color.faint} onInput={setFilter} />
         <text flexShrink={0} fg={color.faint}>
-          {items[0]?.remove ? "ctrl+d to delete · esc" : title === "config" ? "enter to change · esc" : "esc"}
+          {[onEverywhere && (isEverywhere ? "ctrl+a this folder" : "ctrl+a all projects"), items[0]?.remove && "ctrl+d to delete", title === "config" && "enter to change", "esc"].filter(Boolean).join(" · ")}
         </text>
       </box>
       {items.length === 0 ? (
         <text fg={color.faint}>{isOpening ? "Waiting for the agent to open…" : "Nothing to choose here."}</text>
       ) : (
         <List
-          key={filter}
+          key={`${title} ${filter}`}
           items={visible}
           onPick={(index) => {
             onClose();
