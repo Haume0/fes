@@ -1,6 +1,8 @@
 import { homedir } from "node:os";
+import { useEffect, useState } from "react";
 import packageJson from "../../package.json";
 import type { Profile } from "../db.ts";
+import { findUpdate } from "../update.ts";
 import { useTheme } from "./theme.tsx";
 
 // One letter is one pixel, colored by the header; a dot is empty and shows the terminal's background.
@@ -62,6 +64,8 @@ const PIXELS: Record<string, string> = {
 
 export function Header({ profile, session, cwd }: { profile: Profile; session: string; cwd: string }) {
   const { color } = useTheme();
+  const [update, setUpdate] = useState<Awaited<ReturnType<typeof findUpdate>>>();
+  useEffect(() => void findUpdate().then(setUpdate), []);
   const art = [...FEZ, ...AGENT_ART[profile.agent]];
   // OpenCode's logo has no color of its own; a fixed gray would disappear on some backgrounds.
   const pixels: Record<string, string> = { ...PIXELS, O: color.muted, I: color.border };
@@ -88,6 +92,12 @@ export function Header({ profile, session, cwd }: { profile: Profile; session: s
         <text fg={color.text} wrapMode="none" truncate>
           <strong>Fes</strong>
           <span fg={color.faint}> v{packageJson.version}</span>
+          {update && (
+            <span fg={color.yellow}>
+              {" "}
+              · v{update.version} is out: {update.command}
+            </span>
+          )}
         </text>
         <text fg={color.muted} wrapMode="none" truncate>
           {profile.name} · {session}

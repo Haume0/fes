@@ -45,6 +45,8 @@ fes
 
 `fes --continue` opens the last conversation in that folder again.
 
+When a new version is out, Fes shows it at the top with the command that installs it.
+
 The first start downloads the adapters that connect Fes to Claude Code and Codex, about 100 MB, into `~/.fes`.
 
 > [!NOTE]
