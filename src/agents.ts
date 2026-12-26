@@ -272,14 +272,16 @@ export async function connectAgent(
   };
 
   try {
-    const { agentCapabilities } = await connection.agent.request(methods.agent.initialize, {
+    const { agentCapabilities, _meta } = await connection.agent.request(methods.agent.initialize, {
       protocolVersion: PROTOCOL_VERSION,
       clientInfo: { name: "fes", title: "Fes", version: packageJson.version },
       // Without form support the adapters take away the agent's tool for asking the user a question.
       // Cursors are the points where a session can be cut, for going back to an earlier message.
       clientCapabilities: { elicitation: { form: {} }, session: { cursors: {} } },
     });
-    return { agent: connection.agent, capabilities: agentCapabilities, close };
+    // Not part of ACP yet, but the agents that can do it agree on this name.
+    const canSteer = (_meta?.steering as { supported?: boolean } | undefined)?.supported === true;
+    return { agent: connection.agent, capabilities: agentCapabilities, canSteer, close };
   } catch (error) {
     await close();
     throw error;

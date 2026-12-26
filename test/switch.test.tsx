@@ -34,6 +34,7 @@ Bun.which = (command, options) => which(command, { PATH: process.env.PATH, ...op
 const requests: { key: string; model: string; body: string; tools: string }[] = [];
 let rejectEncryptedFor = "";
 let limitedKey = "";
+let isWaitDue = false;
 
 const sse = (events: { type?: string; [field: string]: unknown }[], headers = {}) =>
   new Response(events.map((event) => `${event.type ? `event: ${event.type}\n` : ""}data: ${JSON.stringify(event)}\n\n`).join("") + "data: [DONE]\n\n", {
@@ -81,6 +82,12 @@ const api = Bun.serve({
     const key = request.headers.get("x-api-key") ?? request.headers.get("authorization")?.replace("Bearer ", "") ?? "";
     const reply = `reply ${requests.length + 1}`;
 
+    // Only the first request with this word, and not the one that names the conversation.
+    const isReply = body.tools?.length || (pathname.endsWith("/responses") && !JSON.stringify(body).includes("creating a title"));
+    if (isWaitDue && isReply && JSON.stringify(body).includes("WAIT-A-BIT")) {
+      isWaitDue = false;
+      await Bun.sleep(3000);
+    }
     if (pathname.endsWith("/messages")) {
       // Title generation and similar side requests carry no tools.
       if (body.tools?.length) requests.push({ key, model: body.model, body: JSON.stringify(body.messages), tools: JSON.stringify(body.tools) });
@@ -153,6 +160,7 @@ async function startFes(options: { continue?: boolean; profile?: string } = {}) 
   const { App } = await import("../src/tui/app.tsx");
   const { ThemeProvider } = await import("../src/tui/theme.tsx");
   const conversation = options.continue ? listRecentConversations(cwd)[0]! : createConversation(cwd, options.profile ?? "claude");
+  isWaitDue = true;
   let closing: Promise<void> | undefined;
   const tui = await testRender(<ThemeProvider><App initial={new Chat(conversation)} onExit={(chat) => (closing = chat.close())} /></ThemeProvider>, { width: 100, height: 40, kittyKeyboard: true, exitOnCtrlC: false, autoFocus: false });
 
@@ -507,12 +515,21 @@ test.skipIf(!installedAgy || isWindows)("antigravity asks for its login and join
   expect(requests.at(-1)!.body).toContain("TEAL-HARE");
   expect(fes.tui.captureCharFrame()).toContain("⬢ antigravity");
 
+  // It cannot be steered, and Fes says so.
+  await fes.type("WAIT-A-BIT");
+  await fes.waitFor("Working");
+  await Bun.sleep(1000);
+  await fes.type("one more thing");
+  expect(await fes.waitFor("cannot be steered")).toContain("→ one more thing (next)");
+  await fes.waitFor("cannot be steered", true);
+  await fes.waitFor("Working", true);
+
   await fes.use("claude");
   await fes.ask("thanks");
   expect(requests.at(-1)!.body).toContain("which word?");
 
   // It cannot cut its own session, so after going back it starts again from the messages that are left.
-  await fes.goBack(1, "Conversation only");
+  await fes.goBack(3, "Conversation only");
   await fes.waitFor("Opening", true);
   fes.tui.mockInput.pressCtrlC();
   await fes.use("antigravity");
@@ -955,3 +972,82 @@ test("esc twice goes back to a message, with the code, and the agent forgets the
   expect(db.query("SELECT * FROM session_cuts").all()).toEqual([]);
   expect(again.tui.captureCharFrame()).not.toContain("could not reopen");
 }, 60_000);
+
+test("a message sent while an agent works steers it, or waits when the user prefers that", async () => {
+  await $`git init -q ${cwd}`.quiet();
+  const { tui, waitFor, type, goBack, use } = await startFes();
+  await type("SLOW-REPLY please");
+  await waitFor("The first ha");
+  await type("also say KIWI");
+  const steered = await waitFor("→ also say KIWI");
+  expect(steered).not.toContain("(next)");
+  await waitFor("The first half and the rest.");
+  await waitFor("Working", true);
+  let frame = tui.captureCharFrame();
+  expect(requests.at(-1)!.body).toContain("also say KIWI");
+  // The sentence that was being written stays in one piece, above the message, and the answer comes below it.
+  expect(frame).toMatch(/The first half and the rest\.[^]*→ also say KIWI[^]*reply \d+/);
+
+  // It can be gone back to like any other message, so both parts of the reply have their own copies of the files.
+  const { db } = await import("../src/db.ts");
+  const turns = db.query<{ before: string; after: string; cursor: string }, []>("SELECT * FROM turns ORDER BY message_id DESC LIMIT 2").all();
+  expect(turns.every(({ before, after }) => before && after)).toBe(true);
+  expect(turns.map(({ cursor }) => cursor !== null)).toEqual([true, false]);
+  await goBack(0, "Conversation only");
+  await waitFor("Opening", true);
+  expect(tui.captureCharFrame()).toContain("The first half and the rest.");
+  tui.mockInput.pressCtrlC();
+
+  await type("/config");
+  await waitFor("steer · a message reaches");
+  tui.mockInput.pressEnter();
+  await waitFor("queue · a message waits");
+  tui.mockInput.pressEscape();
+  await waitFor("enter to change", true);
+  await use("codex");
+  await type("WAIT-A-BIT");
+  await waitFor("Working");
+  await Bun.sleep(1000);
+  await type("then LYCHEE");
+  frame = await waitFor("→ then LYCHEE (next)");
+  expect(frame).not.toContain("cannot be steered");
+  await type("/settings");
+  await waitFor("queue · a message waits");
+  tui.mockInput.pressEnter();
+  await waitFor("steer · a message reaches");
+}, 60_000);
+
+test("claude is steered in the middle of a reply", () => steers("claude"), 60_000);
+test("codex is steered in the middle of a reply", () => steers("codex"), 60_000);
+test.skipIf(!hasOpenCode)("opencode is steered in the middle of a reply", () => steers("opencode"), 60_000);
+
+async function steers(agent: string) {
+  const { tui, waitFor, type, use } = await startFes();
+  if (agent !== "claude") await use(agent);
+  await type("WAIT-A-BIT");
+  await waitFor("Working");
+  await Bun.sleep(1500);
+  await type("also say KIWI");
+  const frame = await waitFor("→ also say KIWI");
+  expect(frame).not.toContain("(next)");
+  expect(frame).not.toContain("reply");
+  await waitFor("Working", true);
+  expect(requests.at(-1)!.body).toMatch(/WAIT-A-BIT[^]*also say KIWI/);
+  expect(tui.captureCharFrame()).not.toMatch(/reply \d+reply/);
+  expect(requests.at(-1)!.body).not.toContain("conversation_history");
+
+  // Stopped before it could read the message, the agent still gets it.
+  isWaitDue = true;
+  await type("WAIT-A-BIT again");
+  await waitFor("Working");
+  await Bun.sleep(1000);
+  await type("remember MANGO");
+  await waitFor("→ remember MANGO");
+  // Sent while it is still stopping, the next message must get its own reply.
+  tui.mockInput.pressEscape();
+  await type("and now?");
+  while (!/→ and now\?[^]*reply \d+/.test(await waitFor("→ and now?"))) await Bun.sleep(50);
+  await waitFor("Working", true);
+  expect(requests.at(-1)!.body).toContain("MANGO");
+  expect(requests.at(-1)!.body).toContain("and now?");
+}

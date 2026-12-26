@@ -11,6 +11,7 @@ import { Chat } from "../chat.ts";
 import type { ChatState, Part } from "../chat.ts";
 import { addProfile, createConversation, deleteConversation, listProfiles, listRecentConversations, renameConversation } from "../db.ts";
 import type { Conversation, Profile } from "../db.ts";
+import { readSettings, saveSettings } from "../settings.ts";
 import { deleteSnapshots, nameFiles } from "../snapshots.ts";
 import { Header } from "./header.tsx";
 import { Home, timeAgo } from "./home.tsx";
@@ -29,7 +30,7 @@ import { TranscriptPart } from "./transcript.tsx";
 // Fes commands that open a setting of the agent, by the category ACP gives it.
 const SETTING_COMMANDS = { model: "model", effort: "thought_level", permissions: "mode" };
 
-type PickerKind = "use" | "account" | "resume" | "path" | "rewind" | keyof typeof SETTING_COMMANDS;
+type PickerKind = "use" | "account" | "resume" | "path" | "rewind" | "config" | keyof typeof SETTING_COMMANDS;
 type PickerItem = ListItem & { pick: () => void; remove?: () => void };
 
 const choicesOf = (option: SessionConfigOption | undefined): SessionConfigSelectOption[] =>
@@ -89,6 +90,7 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
       return chat.notice(`This conversation is now called "${argument.trim()}"`);
     }
     if (command === "clear" || command === "new") return openConversation(createConversation(cwd, state.profile.name));
+    if (command === "config" || command === "settings") return setPicker({ kind: "config", filter: "" });
     if (command === "rewind" || command === "undo") return openRewind();
     if (command === "use" || command === "account" || command === "resume" || command === "path" || (command && command in SETTING_COMMANDS)) {
       const kind = command as PickerKind;
@@ -340,6 +342,20 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
         pick: () => setPicker({ kind: "setup", agent }),
       }));
     }
+    if (kind === "config") {
+      const settings = readSettings();
+      const isSteer = settings.followUp === "steer";
+      return [
+        {
+          name: "Preferred follow-up",
+          description: `${settings.followUp} · ${isSteer ? "a message reaches the agent while it works" : "a message waits until the reply is done"}`,
+          pick: () => {
+            saveSettings({ ...settings, followUp: isSteer ? "queue" : "steer" });
+            setPicker({ kind: "config", filter: "" });
+          },
+        },
+      ];
+    }
     if (kind === "rewind") {
       const messages = state.parts.filter(({ author, kind }) => author === "user" && kind === "text").reverse();
       const undo = chat.undos.at(-1);
@@ -405,7 +421,7 @@ function Picker({
         </text>
         <input focused flexGrow={1} textColor={color.text} cursorColor={color.text} value={initialFilter} placeholder="type to filter" placeholderColor={color.faint} onInput={setFilter} />
         <text flexShrink={0} fg={color.faint}>
-          {items[0]?.remove ? "ctrl+d to delete · esc" : "esc"}
+          {items[0]?.remove ? "ctrl+d to delete · esc" : title === "config" ? "enter to change · esc" : "esc"}
         </text>
       </box>
       {items.length === 0 ? (
@@ -428,7 +444,7 @@ function Picker({
 
 function Status({ state }: { state: ChatState }) {
   const { color } = useTheme();
-  const { plan, turnStartedAt, connection, opened, profile, requests, queue } = state;
+  const { plan, turnStartedAt, connection, opened, profile, requests, queue, canSteer } = state;
   const isBusy = turnStartedAt !== undefined || (connection === "opening" && opened.name === profile.name);
   const [tick, setTick] = useState(0);
   useEffect(() => {
@@ -462,6 +478,9 @@ function Status({ state }: { state: ChatState }) {
           → {text.replaceAll("\n", " ")} (next)
         </text>
       ))}
+      {turnStartedAt && !canSteer && queue.some((text) => !/^[!/]/.test(text)) && readSettings().followUp === "steer" && (
+        <text fg={color.accent}>{opened.name} cannot be steered, so this waits until the reply is done.</text>
+      )}
       <text fg={color.text}>
         <span fg={color.agent(profile.name, tick % 2 === 0)}>⬢ </span>
         <strong>{requests.length > 0 ? "Waiting for you" : turnStartedAt ? "Working" : `Opening ${profile.name}`}</strong>

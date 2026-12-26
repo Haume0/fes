@@ -20,6 +20,7 @@ import { db, listLimits, listProfiles, saveLimits } from "./db.ts";
 import type { AgentSession, Conversation, Limits, Message, Profile, Turn } from "./db.ts";
 import { withHistory } from "./handoff.ts";
 import { imagesIn } from "./images.ts";
+import { readSettings } from "./settings.ts";
 import { nameFiles, takeSnapshot, undoTurns } from "./snapshots.ts";
 import type { Undo } from "./snapshots.ts";
 
@@ -32,6 +33,7 @@ export type Part = {
   kind: "text" | "tool" | "shell" | "undo" | "notice" | "error";
   text: string;
   toolCallId?: string;
+  messageId?: string;
   status?: "running" | "done" | "failed";
   changes?: FileChange[];
   output?: string;
@@ -49,6 +51,7 @@ export type ChatState = {
   // choosing another agent, until that one is needed.
   opened: Profile;
   connection: "opening" | "open" | "failed";
+  canSteer: boolean;
   turnStartedAt: number | undefined;
   parts: Part[];
   plan: PlanEntry[];
@@ -96,12 +99,16 @@ export class Chat {
   private lastSwitch = 0;
   private turn: Promise<void> = Promise.resolve();
   private shell: Bun.Subprocess | undefined;
+  // The message the running reply answers, which is the last one that steered it.
+  private promptId: number | undefined;
+  private steering: Promise<void> = Promise.resolve();
   private savedParts = 0;
   // Whether the agent's own session contains every saved message.
   private agentIsUpToDate = false;
   // The end of the last reply in the agent's own session.
   private cursor: string | undefined;
   private stopped = false;
+  private isClosing = false;
   private lastRequestId = 0;
 
   constructor(readonly conversation: Conversation) {
@@ -110,6 +117,7 @@ export class Chat {
       profile,
       opened: profile,
       connection: "opening",
+      canSteer: false,
       turnStartedAt: undefined,
       parts: db
         .query<Message, [number]>("SELECT * FROM messages WHERE conversation_id = ? ORDER BY id")
@@ -154,9 +162,9 @@ export class Chat {
       await this.connection?.close();
       this.connection = undefined;
       try {
-        const { agent } = await this.open(profile);
+        const { agent, canSteer } = await this.open(profile);
         // The user can move on while this agent opens. It must not get the message meant for the next one.
-        if (this.lastSwitch === thisSwitch) this.set({ connection: "open" });
+        if (this.lastSwitch === thisSwitch) this.set({ connection: "open", canSteer });
         // Not awaited, because it can take seconds. An agent or account without limits answers with an error.
         void agent.request(methods.agent.quota.status, {}).then(({ pools }) => this.receiveLimits(profile, pools), () => {});
       } catch (error) {
@@ -217,6 +225,12 @@ export class Chat {
   }
 
   send(text: string) {
+    // What is already waiting comes first, and a stopped reply would not answer it. Agents only recognize a command at the start of a reply.
+    const isPlain = !text.startsWith("!") && !/^\/\S+(\s|$)/.test(text);
+    if (this.promptId && !this.stopped && this.state.canSteer && isPlain && this.state.queue.length === 0 && readSettings().followUp === "steer") {
+      this.steering = this.steering.then(() => this.steer(text));
+      return;
+    }
     this.set({ queue: [...this.state.queue, text] });
     if (text.startsWith("!")) this.sendQueued();
     else if (this.state.connection === "failed") this.start(this.state.profile);
@@ -237,6 +251,32 @@ export class Chat {
     const count = nextShell === -1 ? queue.length : nextShell;
     this.set({ queue: queue.slice(count) });
     this.turn = this.runTurn(queue.slice(0, count).join("\n\n")).then(() => this.sendQueued());
+  }
+
+  // Gives the agent a message in the middle of its reply. It takes it in after what it is doing now.
+  private async steer(text: string) {
+    const images = imagesIn(text);
+    const response = await this.connection?.agent
+      .request<{ outcome: string }>("_session/steering", {
+        sessionId: this.sessionId,
+        prompt: [{ type: "text", text }, ...images],
+        // Otherwise a reply that just ended would be followed by one that Fes does not wait for.
+        _meta: { steering: { idleBehavior: "promptRequired" } },
+      })
+      .catch(() => undefined);
+    if (response?.outcome !== "injected") {
+      this.set({ queue: [...this.state.queue, text] });
+      return this.sendQueued();
+    }
+
+    const part: Part = { author: "user", kind: "text", text };
+    this.addPart(part);
+    this.write();
+    // From here on it is a turn of its own, so that the user can also go back to this message.
+    const now = await takeSnapshot(this.conversation.cwd, this.conversation.id);
+    db.query("UPDATE turns SET after = ? WHERE message_id = ?").run(now ?? null, this.promptId!);
+    this.promptId = part.saved!.id;
+    db.query("INSERT INTO turns (message_id, agent, before) VALUES (?, ?, ?)").run(this.promptId, this.state.profile.agent, now ?? null);
   }
 
   // Runs a command of the user, not of the agent. The agent has not seen it, so it is handed over
@@ -308,6 +348,7 @@ export class Chat {
     this.cursor = undefined;
     const before = await takeSnapshot(this.conversation.cwd, this.conversation.id);
     db.query("INSERT INTO turns (message_id, agent, before) VALUES (?, ?, ?)").run(promptId, profile.agent, before ?? null);
+    this.promptId = promptId;
 
     try {
       try {
@@ -333,6 +374,18 @@ export class Chat {
       this.fail(error);
     }
 
+    await this.steering;
+    if (this.stopped && this.promptId !== promptId) {
+      // A stopped agent may not have read the last message that steered it, so it gets it again.
+      this.agentIsUpToDate = false;
+      // Claude Code now starts to work on that message, unseen. Ending it takes two seconds, in which it could change a
+      // file, so it is stopped again first. The first time can be too early.
+      for (const wait of [0, 100, 300]) {
+        await Bun.sleep(wait);
+        void this.connection?.agent.notify(methods.agent.session.cancel, { sessionId: this.sessionId });
+      }
+      if (!this.isClosing) this.start(profile);
+    }
     const after = before && (await takeSnapshot(this.conversation.cwd, this.conversation.id));
     clearInterval(saving);
     this.set({
@@ -340,10 +393,11 @@ export class Chat {
       parts: this.state.parts.map((part) => (part.status === "running" ? { ...part, status: "failed" } : part)),
     });
     const lastId = Math.max(promptId, this.save());
-    db.query("UPDATE turns SET after = ? WHERE message_id = ?").run(after ?? null, promptId);
+    db.query("UPDATE turns SET after = ? WHERE message_id = ?").run(after ?? null, this.promptId);
     if (this.agentIsUpToDate && this.cursor) {
-      db.query("UPDATE turns SET session_id = ?, cursor = ?, seen_message_id = ? WHERE message_id = ?").run(this.sessionId, this.cursor, lastId, promptId);
+      db.query("UPDATE turns SET session_id = ?, cursor = ?, seen_message_id = ? WHERE message_id = ?").run(this.sessionId, this.cursor, lastId, this.promptId);
     }
+    this.promptId = undefined;
   }
 
   private async prompt(text: string, promptId: number) {
@@ -500,6 +554,7 @@ export class Chat {
   }
 
   async close() {
+    this.isClosing = true;
     this.lastSwitch++;
     this.set({ queue: [] });
     this.stop();
@@ -539,14 +594,18 @@ export class Chat {
     switch (update.sessionUpdate) {
       case "agent_message_chunk": {
         if (update.content.type !== "text") return;
-        // A notice of Fes can appear in the middle of a reply and must not split it.
-        const index = this.state.parts.findLastIndex(({ kind }) => kind !== "notice");
-        const last = this.state.parts[index];
+        // A notice of Fes can appear in the middle of a reply and must not split it. The same goes for a message of
+        // the user that steers the agent, which first finishes its sentence.
+        const { parts } = this.state;
+        const messageId = update.messageId ?? undefined;
+        const before = parts.findLastIndex(({ author, kind }) => kind !== "notice" && author !== "user");
+        const index = messageId && parts[before]?.messageId === messageId ? before : parts.findLastIndex(({ kind }) => kind !== "notice");
+        const last = parts[index];
         // A saved part is a finished reply; output that arrives after the turn starts a new one.
-        if (last?.kind === "text" && last.author !== "user" && index >= this.savedParts) {
-          this.set({ parts: this.state.parts.with(index, { ...last, text: last.text + update.content.text }) });
+        if (last?.kind === "text" && last.author !== "user" && last.messageId === messageId && index >= this.savedParts) {
+          this.set({ parts: parts.with(index, { ...last, text: last.text + update.content.text }) });
         } else if (update.content.text.trim()) {
-          this.addPart({ author: this.state.opened.name, kind: "text", text: update.content.text });
+          this.addPart({ author: this.state.opened.name, kind: "text", text: update.content.text, messageId });
         }
         return;
       }

@@ -150,6 +150,7 @@ An extra account has its own login and shares the rest with the installed agent:
 | `ctrl+c` | stop or clear the input; twice to leave |
 | `/use codex` | go straight to an agent or account |
 | `/resume`, `/clear` | open an earlier conversation, start a new one; `ctrl+d` in the list deletes one |
+| `/config` | the settings of Fes, such as what a message does while an agent works |
 | `/rename checkout bug` | give the conversation a name for the `/resume` list |
 | `/account`, `/login` | add an account, log in to the current one again |
 | `/path` | see or change where an agent is installed |
@@ -157,7 +158,7 @@ An extra account has its own login and shares the rest with the installed agent:
 
 </details>
 
-You can keep typing while the agent works. Messages and `!` commands wait until it finishes.
+You can keep typing while the agent works. Claude Code, Codex and OpenCode get your message right away and read it after the step they are on. Antigravity cannot do that, so there it waits until the reply is done, as `!` and `/` commands always do. To let every message wait, set **Preferred follow-up** to `queue` in `/config`.
 
 When you are in another window, Fes sends a notification as soon as the agent is done or waits for your answer. In a terminal without notifications it rings the bell.
 
