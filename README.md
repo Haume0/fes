@@ -26,22 +26,31 @@ Fes is not another agent or model. It is a client for the agents you already hav
 
 ## Install
 
-You need [Bun](https://bun.sh) and at least one of these agents, installed and logged in:
+You need at least one of these agents, installed and logged in:
 
 - Claude Code 2.1.327 or newer
 - Codex 0.166 or newer
 - OpenCode
 - Antigravity CLI (`agy`)
 
-The list of agents in Fes shows the missing ones too, with how to install them. If one is already installed in an unusual place, paste its path there, or run:
-
-```sh
-fes path codex ~/tools/codex
-```
+Install Fes with [Bun](https://bun.sh):
 
 ```bash
 bun add -g fes-agent
 ```
+
+<details>
+<summary>Without Bun</summary>
+
+Every [release](https://github.com/Haume0/fes/releases/latest) has Fes as a single file for Windows, Linux and Macs with Apple silicon. On macOS and Linux this puts it in `~/.local/bin`, which has to be on your `PATH`:
+
+```bash
+mkdir -p ~/.local/bin && curl -fsSL "https://github.com/Haume0/fes/releases/latest/download/fes-$(uname -s | sed 's/Darwin/macos/;s/Linux/linux/')-$(uname -m | sed 's/x86_64/x64/;s/aarch64/arm64/').tar.gz" | tar -xz -C ~/.local/bin
+```
+
+On Windows, unpack `fes-windows-x64.zip` into a folder on your `PATH`. The files are not signed, so Windows can warn you the first time, and macOS too when you download with a browser.
+
+</details>
 
 Then start it in the folder you want to work in:
 
@@ -51,7 +60,13 @@ fes
 
 `fes --continue` opens the last conversation in that folder again.
 
-When a new version is out, Fes shows it at the top with the command that installs it.
+The list of agents in Fes shows the missing ones too, with how to install them. If one is already installed in an unusual place, paste its path there, or run:
+
+```bash
+fes path codex ~/tools/codex
+```
+
+When a new version is out, Fes shows it at the top with how to get it.
 
 The first start downloads the adapters that connect Fes to Claude Code and Codex, about 100 MB, into `~/.fes`.
 

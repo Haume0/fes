@@ -90,8 +90,12 @@ export function loginCommand(agent: Profile["agent"]) {
   return `${process.platform === "win32" ? "& " : ""}"${path}" ${login}`;
 }
 
-const agentCommand = (agent: Profile["agent"]) =>
-  agent === "claude" || agent === "codex" ? [process.execPath, adapterFile(agent)] : [findProgram(agent) ?? AGENTS[agent].program, "acp"];
+function agentCommand(agent: Profile["agent"]) {
+  if (agent === "opencode" || agent === "antigravity") return [findProgram(agent) ?? AGENTS[agent].program, "acp"];
+  // In the executable of Fes, execPath is Fes itself, and BUN_BE_BUN (see profileEnv) makes it the Bun inside it. The
+  // adapter must not pass that on: Claude Code is such an executable too, and would also be just Bun.
+  return [process.execPath, "-e", "delete process.env.BUN_BE_BUN; await import(Bun.pathToFileURL(process.argv[1]))", "--", adapterFile(agent)];
+}
 
 // The adapters are not dependencies of the package: each brings its own copy of the agent as an optional package, over
 // 700 MB that Fes never runs, and only the one who installs can leave those out.
@@ -105,7 +109,7 @@ export async function installAdapter(agent: keyof typeof ADAPTERS, onDownload: (
     // Without a package.json here, bun would add the adapter to a project in a folder above.
     writeFileSync(join(download, "package.json"), "{}");
     const name = `${ADAPTERS[agent]}@${packageJson.devDependencies[ADAPTERS[agent]]}`;
-    const bun = Bun.spawn([process.execPath, "add", "--omit=optional", name], { cwd: download, stdout: "ignore", stderr: "pipe" });
+    const bun = Bun.spawn([process.execPath, "add", "--omit=optional", name], { cwd: download, env: { ...process.env, BUN_BE_BUN: "1" }, stdout: "ignore", stderr: "pipe" });
     const output = await new Response(bun.stderr).text();
     if ((await bun.exited) !== 0) throw new Error(`The adapter for ${agent} could not be downloaded:\n${output.trim()}`);
     // Another Fes that started at the same moment can be first.
@@ -145,6 +149,7 @@ function profileEnv({ name, agent }: Profile) {
     ...process.env,
     CLAUDE_CODE_EXECUTABLE: findProgram("claude") ?? undefined,
     CODEX_PATH: findProgram("codex") ?? undefined,
+    BUN_BE_BUN: agent === "claude" || agent === "codex" ? "1" : undefined,
   };
   // A profile named just like its agent is the installed agent with its own login. Its home variable stays
   // as it is: setting it, even to the default path, makes Claude Code look for another login.

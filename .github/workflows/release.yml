@@ -24,3 +24,19 @@ jobs:
       - name: Check that the tag is the version in package.json
         run: test "$GITHUB_REF_NAME" = "v$(npm pkg get version | tr -d '"')"
       - run: npm publish
+
+  executables:
+    # A version that npm refused should not have files either.
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - run: scripts/executables.sh
+      - run: gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+        env:
+          GH_TOKEN: ${{ github.token }}
