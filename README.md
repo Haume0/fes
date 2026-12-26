@@ -95,6 +95,15 @@ Press `↓` to go through everything that is not committed, file by file, with t
 
 ![The review screen with the diff of one file](docs/review.png)
 
+## Going back
+
+Press `esc` twice (or type `/rewind`), choose one of your messages and what to take back: the conversation and the code, only the conversation, or only the code. The message returns to the input, so you can change it and send it again.
+
+- Only what the agents changed is taken back, also when a command of theirs did it. Your own edits stay. If you changed the same lines, Fes leaves that file as it is and says so before you choose.
+- Claude Code and Codex remember everything up to that point. OpenCode and Antigravity start again from the messages that are left.
+- Took back too much? `/rewind` also has **Bring back the code**.
+- The code part needs a git project. Fes keeps its copies in `~/.fes/snapshots` for 30 days and leaves your repository alone. Ignored files, and new files over 2 MB, are not part of it.
+
 ## More accounts
 
 Press `tab` twice and choose `+ claude account` or `+ codex account`. The login page opens in your browser, and the conversation continues on the new account. The agent's own CLI does the login; Fes never reads or stores a token.
@@ -126,6 +135,7 @@ An extra account has its own login and shares the rest with the installed agent:
 | `shift+tab` | change the mode, without the ones that never ask |
 | `↓` | review the changes |
 | `esc` | stop the reply |
+| `esc` `esc` | go back to an earlier message, with or without the code |
 | `?` | show the shortcuts |
 
 <details>

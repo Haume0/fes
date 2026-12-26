@@ -20,6 +20,7 @@ const FES_COMMANDS = [
   { name: "effort", description: "Choose how long the model thinks" },
   { name: "permissions", description: "Choose what the agent may do without asking" },
   { name: "diff", description: "Review the changes that are not committed" },
+  { name: "rewind", alias: "undo", description: "Go back to an earlier message, with or without the code" },
   { name: "resume", alias: "continue", description: "Open or delete an earlier conversation in this folder" },
   { name: "rename", description: "Give this conversation a name" },
   { name: "clear", alias: "new", description: "Start a new conversation" },
@@ -39,6 +40,7 @@ const SHORTCUTS = [
   ["ctrl+o", "show diffs and output"],
   ["shift+enter, ctrl+j", "new line"],
   ["esc", "stop the reply"],
+  ["esc twice", "go back to an earlier message"],
   ["ctrl+c twice", "leave"],
 ];
 
@@ -51,6 +53,7 @@ export function Prompt({
   isActive,
   onSubmit,
   onReview,
+  onEscape,
   onSwitch,
   children,
 }: {
@@ -60,6 +63,7 @@ export function Prompt({
   isActive: boolean;
   onSubmit: (text: string) => void;
   onReview: () => void;
+  onEscape: (isTwice: boolean) => void;
   onSwitch: () => void;
   children: ReactNode;
 }) {
@@ -190,6 +194,8 @@ export function Prompt({
       if (menu.length > 0) setDismissedAt(draft);
       else if (showHelp) setShowHelp(false);
       else if (isWorking) chat.stop();
+      // Many terminals send escape as the start of other keys, so two quick ones arrive as one key with alt.
+      else if (!draft) onEscape(key.meta);
       return;
     }
     if (key.name === "v" && key.ctrl) {

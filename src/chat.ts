@@ -17,16 +17,19 @@ import type {
 } from "@agentclientprotocol/sdk/unstable";
 import { connectAgent, killTree, loginCommand, sharedMcpServers } from "./agents.ts";
 import { db, listLimits, listProfiles, saveLimits } from "./db.ts";
-import type { AgentSession, Conversation, Limits, Message, Profile } from "./db.ts";
+import type { AgentSession, Conversation, Limits, Message, Profile, Turn } from "./db.ts";
 import { withHistory } from "./handoff.ts";
 import { imagesIn } from "./images.ts";
+import { nameFiles, takeSnapshot, undoTurns } from "./snapshots.ts";
+import type { Undo } from "./snapshots.ts";
 
 export type FileChange = { path: string; oldText: string; newText: string };
 export type Part = {
   author: string;
   // A notice is Fes talking to the user. It is shown but is not part of the conversation.
   // The text of a shell part is the command on the first line and then its output.
-  kind: "text" | "tool" | "shell" | "notice" | "error";
+  // An undo is the user taking back changes of the agents, who have to know about it.
+  kind: "text" | "tool" | "shell" | "undo" | "notice" | "error";
   text: string;
   toolCallId?: string;
   status?: "running" | "done" | "failed";
@@ -96,6 +99,8 @@ export class Chat {
   private savedParts = 0;
   // Whether the agent's own session contains every saved message.
   private agentIsUpToDate = false;
+  // The end of the last reply in the agent's own session.
+  private cursor: string | undefined;
   private stopped = false;
   private lastRequestId = 0;
 
@@ -109,7 +114,7 @@ export class Chat {
       parts: db
         .query<Message, [number]>("SELECT * FROM messages WHERE conversation_id = ? ORDER BY id")
         .all(conversation.id)
-        .map(({ author, kind, text }) => ({ author, kind, text })),
+        .map(({ id, author, kind, text }) => ({ author, kind, text, saved: { id, text } })),
       plan: [],
       queue: [],
       requests: [],
@@ -178,10 +183,17 @@ export class Chat {
       systemPrompt: connection.capabilities?.sessionCapabilities?.systemPrompt ? RUNNING_IN_FES : undefined,
     };
     const stored = this.storedSession(profile);
+    const cut = db.query<{ cursor: string }, [number, string]>("SELECT cursor FROM session_cuts WHERE conversation_id = ? AND agent = ?").get(this.conversation.id, profile.agent);
     if (stored) {
       try {
-        const resumed = await connection.agent.request(methods.agent.session.resume, { ...setup, sessionId: stored.session_id });
-        this.sessionId = stored.session_id;
+        const request = { ...setup, sessionId: stored.session_id };
+        // A fork leaves the original as it is, so the user can go back to any point in it again.
+        const resumed = cut
+          ? await connection.agent.request(methods.agent.session.fork, { ...request, cursorId: cut.cursor })
+          : { ...(await connection.agent.request(methods.agent.session.resume, request)), sessionId: stored.session_id };
+        this.sessionId = resumed.sessionId;
+        db.query("UPDATE agent_sessions SET session_id = ? WHERE conversation_id = ? AND agent = ?").run(this.sessionId, this.conversation.id, profile.agent);
+        db.query("DELETE FROM session_cuts WHERE conversation_id = ? AND agent = ?").run(this.conversation.id, profile.agent);
         await this.startWithOptions(profile, resumed.configOptions ?? []);
         return connection;
       } catch {
@@ -293,10 +305,14 @@ export class Chat {
     this.set({ plan: [], turnStartedAt: Date.now(), parts: [...this.state.parts, { author: "user", kind: "text", text }] });
     const promptId = this.save();
     const saving = this.keepSaving();
+    this.cursor = undefined;
+    const before = await takeSnapshot(this.conversation.cwd, this.conversation.id);
+    db.query("INSERT INTO turns (message_id, agent, before) VALUES (?, ?, ?)").run(promptId, profile.agent, before ?? null);
 
     try {
       try {
-        await this.prompt(text, promptId);
+        // The user can stop it before it starts.
+        if (!this.stopped) await this.prompt(text, promptId);
       } catch (error) {
         // Codex reasoning can be encrypted for the account that wrote it, and then codex-2 can never
         // read codex's session. Our own history is enough to go on in a new one. Codex gives this reason
@@ -317,12 +333,17 @@ export class Chat {
       this.fail(error);
     }
 
+    const after = before && (await takeSnapshot(this.conversation.cwd, this.conversation.id));
     clearInterval(saving);
     this.set({
       turnStartedAt: undefined,
       parts: this.state.parts.map((part) => (part.status === "running" ? { ...part, status: "failed" } : part)),
     });
-    this.save();
+    const lastId = Math.max(promptId, this.save());
+    db.query("UPDATE turns SET after = ? WHERE message_id = ?").run(after ?? null, promptId);
+    if (this.agentIsUpToDate && this.cursor) {
+      db.query("UPDATE turns SET session_id = ?, cursor = ?, seen_message_id = ? WHERE message_id = ?").run(this.sessionId, this.cursor, lastId, promptId);
+    }
   }
 
   private async prompt(text: string, promptId: number) {
@@ -335,7 +356,7 @@ export class Chat {
       .all(this.conversation.id, seen, promptId);
     // Agents only recognize a command at the very start of a message, so the history waits for the next one.
     const handsOver = unseen.length > 0 && !/^\/\S+(\s|$)/.test(text);
-    if (handsOver && unseen.some(({ kind }) => kind !== "shell")) this.notice(`${profile.name} caught up on the conversation`);
+    if (handsOver && unseen.some(({ kind }) => kind === "text" || kind === "tool")) this.notice(`${profile.name} caught up on the conversation`);
     const message = handsOver ? withHistory(unseen, text) : text;
     const images = imagesIn(message);
     if (images.length > 0 && !this.connection!.capabilities?.promptCapabilities?.image) this.notice(`${profile.name} cannot see images.`);
@@ -377,6 +398,105 @@ export class Chat {
     } catch (error) {
       this.addPart({ author: "fes", kind: "error", text: errorText(error) });
     }
+  }
+
+  // What taking back the changes since this message would do. Undefined where Fes has no snapshots.
+  previewUndo(message: Part) {
+    const turns = this.turnsSince(message);
+    return turns.length === 0 ? undefined : undoTurns(this.conversation.cwd, this.conversation.id, turns, true).catch(() => undefined);
+  }
+
+  private turnsSince(message: Part) {
+    return db
+      .query<{ before: string; after: string }, [number, number]>(
+        `SELECT t.before, t.after FROM turns t JOIN messages m ON m.id = t.message_id
+         WHERE m.conversation_id = ? AND m.id >= ? AND t.before IS NOT NULL AND t.after IS NOT NULL ORDER BY m.id DESC`,
+      )
+      .all(this.conversation.id, message.saved!.id);
+  }
+
+  // A reply has no copy when Fes was closed in the middle of it, or when it is older than this feature.
+  hasEverySnapshotSince(message: Part) {
+    const missing = db.query(
+      `SELECT 1 FROM messages m LEFT JOIN turns t ON t.message_id = m.id
+       WHERE m.conversation_id = ? AND m.id >= ? AND m.author = 'user' AND m.kind = 'text' AND t.after IS NULL`,
+    );
+    return !missing.get(this.conversation.id, message.saved!.id);
+  }
+
+  // What the user took back and can bring back, the newest last.
+  get undos(): Undo[] {
+    return JSON.parse(db.query<{ undos: string | null }, [number]>("SELECT undos FROM conversations WHERE id = ?").get(this.conversation.id)?.undos ?? "[]");
+  }
+
+  private set undos(undos: Undo[]) {
+    db.query("UPDATE conversations SET undos = ? WHERE id = ?").run(JSON.stringify(undos), this.conversation.id);
+  }
+
+  // Goes back to before a message. False when nothing happened.
+  async rewind(message: Part, { code, conversation }: { code: boolean; conversation: boolean }) {
+    if (code) {
+      // An agent that keeps the conversation still knows its changes, so it has to hear that they are gone.
+      const undo = await this.undo(this.turnsSince(message), "Took back", !conversation);
+      if (!undo) return false;
+      if (undo.undone.length > 0) this.undos = [...this.undos, undo];
+    }
+    if (!conversation) {
+      this.sendQueued();
+      return true;
+    }
+
+    const messageId = message.saved!.id;
+    const index = this.state.parts.findIndex(({ saved }) => saved?.id === messageId);
+    db.transaction(() => {
+      for (const { agent, seen_message_id } of db.query<AgentSession, [number]>("SELECT * FROM agent_sessions WHERE conversation_id = ?").all(this.conversation.id)) {
+        const turns = db.query<Turn, [number, string]>(
+          "SELECT t.* FROM turns t JOIN messages m ON m.id = t.message_id WHERE m.conversation_id = ? AND t.agent = ? ORDER BY t.message_id DESC",
+        ).all(this.conversation.id, agent);
+        if (seen_message_id < messageId && !turns.some(({ message_id }) => message_id >= messageId)) continue;
+        // The agent keeps what it read and did until then. Without such a point it starts again from the messages.
+        const last = turns.find(({ message_id, cursor }) => message_id < messageId && cursor);
+        if (last) {
+          db.query("UPDATE agent_sessions SET session_id = ?, seen_message_id = ? WHERE conversation_id = ? AND agent = ?").run(last.session_id, last.seen_message_id, this.conversation.id, agent);
+          db.query("INSERT OR REPLACE INTO session_cuts VALUES (?, ?, ?)").run(this.conversation.id, agent, last.cursor);
+        } else db.query("DELETE FROM agent_sessions WHERE conversation_id = ? AND agent = ?").run(this.conversation.id, agent);
+      }
+      db.query("DELETE FROM messages WHERE conversation_id = ? AND id >= ?").run(this.conversation.id, messageId);
+    })();
+    // What Fes said about taking back the code belongs to now and not to the part that is gone.
+    const notices = code ? this.state.parts.slice(-1) : [];
+    this.savedParts = index;
+    this.set({ parts: [...this.state.parts.slice(0, index), ...notices] });
+    this.start(this.state.profile);
+    return true;
+  }
+
+  async bringBack() {
+    const { undos } = this;
+    const undo = await this.undo(undos.slice(-1), "Brought back", true);
+    // What could not be brought back can still be once the user has changed those files.
+    if (undo?.kept.length === 0) this.undos = undos.slice(0, -1);
+    this.sendQueued();
+  }
+
+  private async undo(turns: { before: string; after: string }[], action: "Took back" | "Brought back", tellAgents: boolean) {
+    // Messages wait until it is done.
+    this.set({ turnStartedAt: Date.now() });
+    const undo = await undoTurns(this.conversation.cwd, this.conversation.id, turns, false).catch(() => undefined);
+    this.set({ turnStartedAt: undefined });
+    if (!undo) {
+      this.notice("Fes could not change the files. Everything is as it was.");
+      return undefined;
+    }
+    const changed = undo.undone.length > 0 ? `${action} the changes to ${nameFiles(undo.undone)}` : `${action} nothing, the files are already like that`;
+    const text = [changed, undo.kept.length > 0 && `Left as it is, because the same lines changed again: ${nameFiles(undo.kept)}`].filter(Boolean).join("\n");
+    if (!tellAgents || undo.undone.length === 0) this.notice(text);
+    else {
+      this.agentIsUpToDate = false;
+      this.addPart({ author: "fes", kind: "undo", text });
+      db.query("INSERT INTO turns (message_id, before, after) VALUES (?, ?, ?)").run(this.save(), undo.before, undo.after);
+    }
+    return undo;
   }
 
   async close() {
@@ -441,6 +561,10 @@ export class Chat {
         return this.set({ commands: update.availableCommands });
       case "usage_update":
         return this.set({ usage: update });
+      case "cursor_update":
+        // The adapters also announce the point before a message; cutting there would drop the reply to it.
+        if (update.cursorId.startsWith("after:")) this.cursor = update.cursorId;
+        return;
     }
   }
 

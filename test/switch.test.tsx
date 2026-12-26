@@ -1,5 +1,6 @@
 // Drives the TUI against the real binaries of the agents and a fake API: the point is
 // what each agent's model request contains after a switch, which a mocked agent could not show.
+import { $ } from "bun";
 import { testRender } from "@opentui/react/test-utils";
 import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
 import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
@@ -185,6 +186,21 @@ async function startFes(options: { continue?: boolean; profile?: string } = {}) 
     return waitFor("Opening", true);
   };
 
+  // Goes back with esc twice, to the message that is this many rows below the newest.
+  const goBack = async (presses: number, choice: string) => {
+    tui.mockInput.pressEscape();
+    await waitFor("Press esc again");
+    tui.mockInput.pressEscape();
+    await waitFor("go back to before");
+    for (let press = 0; press < presses; press++) tui.mockInput.pressArrow("down");
+    tui.mockInput.pressEnter();
+    const frame = await waitFor("Conversation only");
+    for (let press = 0; press < ["Conversation and code", "Conversation only", "Code only"].indexOf(choice); press++) tui.mockInput.pressArrow("down");
+    tui.mockInput.pressEnter();
+    await waitFor("Conversation only", true);
+    return frame;
+  };
+
   closeOpenChat = async () => {
     // The first ones may only empty the input. Until the agent has ended it still writes to its home, which the next
     // test uses and the cleanup deletes.
@@ -198,7 +214,7 @@ async function startFes(options: { continue?: boolean; profile?: string } = {}) 
     closeOpenChat = undefined;
   };
   await waitFor("Opening", true);
-  return { tui, waitFor, type, ask, use, exit: closeOpenChat };
+  return { tui, waitFor, type, ask, use, goBack, exit: closeOpenChat };
 }
 
 beforeAll(async () => {
@@ -466,6 +482,15 @@ test.skipIf(!hasOpenCode)("opencode joins the same conversation", async () => {
   await fes.use("claude");
   await fes.ask("thanks");
   expect(requests.at(-1)!.body).toContain("which word?");
+
+  // It cannot cut its own session, so after going back it starts again from the messages that are left.
+  await fes.goBack(1, "Conversation only");
+  await fes.waitFor("Opening", true);
+  fes.tui.mockInput.pressCtrlC();
+  await fes.use("opencode");
+  await fes.ask("next question");
+  expect(requests.at(-1)!.body).toContain("GREEN-FOX");
+  expect(requests.at(-1)!.body).not.toMatch(/which word|thanks/);
 }, 60_000);
 
 test.skipIf(!installedAgy || isWindows)("antigravity asks for its login and joins the same conversation", async () => {
@@ -485,6 +510,15 @@ test.skipIf(!installedAgy || isWindows)("antigravity asks for its login and join
   await fes.use("claude");
   await fes.ask("thanks");
   expect(requests.at(-1)!.body).toContain("which word?");
+
+  // It cannot cut its own session, so after going back it starts again from the messages that are left.
+  await fes.goBack(1, "Conversation only");
+  await fes.waitFor("Opening", true);
+  fes.tui.mockInput.pressCtrlC();
+  await fes.use("antigravity");
+  await fes.ask("next question");
+  expect(requests.at(-1)!.body).toContain("TEAL-HARE");
+  expect(requests.at(-1)!.body).not.toMatch(/which word|thanks/);
 }, 60_000);
 
 test("an edit waits for permission and the next agent hears about it", async () => {
@@ -839,4 +873,85 @@ test.skipIf(isWindows)("another account is added and used without leaving the ch
   await fes.waitFor("Reply");
   await Bun.sleep(300);
   expect(Bun.spawnSync(["pgrep", "-f", `${bin}/claude auth login`]).stdout.toString()).toBe("");
+}, 60_000);
+
+test("esc twice goes back to a message, with the code, and the agent forgets the rest", async () => {
+  await $`git init -q ${cwd} && git -C ${cwd} -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m start`.quiet();
+  const { tui, waitFor, type, ask, use, goBack, exit } = await startFes();
+  const note = join(cwd, "note.txt");
+
+  await type("/model fable");
+  await ask("the first MELON");
+  await use("codex");
+  await ask("the second PEACH");
+  await use("claude");
+  await type("CREATE-FILE please");
+  await waitFor("Allow this?");
+  await Bun.sleep(600);
+  tui.mockInput.pressKey("1");
+  await waitFor("1 file edited");
+  await waitFor("Working", true);
+  expect(existsSync(note)).toBe(true);
+
+  // Claude knows its own reply from its session and the one of codex from the history.
+  expect(await goBack(0, "Conversation and code")).toContain("Takes back the changes to note.txt");
+  await waitFor("Took back the changes to note.txt");
+  await waitFor("Opening", true);
+  expect(existsSync(note)).toBe(false);
+  const frame = tui.captureCharFrame();
+  expect(frame).toContain("Took back the changes to note.txt");
+  expect(frame).toContain("→ CREATE-FILE please");
+  expect(frame).toContain("the second PEACH");
+  tui.mockInput.pressCtrlC();
+  await ask("what now LEMON");
+  expect(requests.at(-1)!.body).toContain("MELON");
+  expect(requests.at(-1)!.body).toContain("PEACH");
+  expect(requests.at(-1)!.body).not.toContain("CREATE-FILE");
+  expect(requests.at(-1)!.model).toContain("fable");
+  expect(requests.at(-1)!.body.match(/MELON/g)).toHaveLength(1);
+  expect(tui.captureCharFrame().match(/MELON/g)).toHaveLength(1);
+
+  // The mistake is undone, and then only the code is taken back, which the agent is told.
+  await type("/undo");
+  await waitFor("Bring back the code");
+  tui.mockInput.pressArrow("up");
+  tui.mockInput.pressEnter();
+  await waitFor("Brought back the changes to note.txt");
+  expect(readFileSync(note, "utf8")).toBe("hi\n");
+  await goBack(0, "Code only");
+  while (existsSync(note)) await Bun.sleep(20);
+  await waitFor("Working", true);
+  await ask("and now CHERRY");
+  expect(requests.at(-1)!.body).toContain("Took back the changes to note.txt");
+
+  // Before the message of codex: it starts anew, and claude still has its first reply.
+  await use("codex");
+  await ask("codex GRAPE");
+  await goBack(3, "Conversation only");
+  await waitFor("Opening", true);
+  tui.mockInput.pressCtrlC();
+  await ask("codex OLIVE");
+  expect(requests.at(-1)!.body).toContain("MELON");
+  expect(requests.at(-1)!.body).not.toMatch(/PEACH|LEMON|CHERRY|GRAPE/);
+  await ask("codex PLUM");
+  await goBack(0, "Conversation only");
+  await waitFor("Opening", true);
+  await exit!();
+
+  // The cut also holds after a restart, for both agents and in their own sessions.
+  const { db } = await import("../src/db.ts");
+  const again = await startFes({ continue: true });
+  await again.ask("codex FIG");
+  expect(requests.at(-1)!.body).toContain("OLIVE");
+  expect(requests.at(-1)!.body).not.toContain("PLUM");
+  expect(requests.at(-1)!.body.match(/OLIVE/g)).toHaveLength(1);
+  await again.use("claude");
+  await again.ask("claude DATE");
+  const [first, ...rest] = JSON.parse(requests.at(-1)!.body);
+  expect(JSON.stringify(first)).toContain("the first MELON");
+  expect(JSON.stringify(first)).not.toContain("conversation_history");
+  expect(JSON.stringify(rest)).toContain("OLIVE");
+  expect(JSON.stringify(rest)).not.toMatch(/PEACH|LEMON|CHERRY|GRAPE|MELON/);
+  expect(db.query("SELECT * FROM session_cuts").all()).toEqual([]);
+  expect(again.tui.captureCharFrame()).not.toContain("could not reopen");
 }, 60_000);

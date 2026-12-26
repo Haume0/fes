@@ -8,9 +8,10 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { AGENTS, findProgram, installAdapter, loginCommand } from "../agents.ts";
 import type { Account } from "../agents.ts";
 import { Chat } from "../chat.ts";
-import type { ChatState } from "../chat.ts";
+import type { ChatState, Part } from "../chat.ts";
 import { addProfile, createConversation, deleteConversation, listProfiles, listRecentConversations, renameConversation } from "../db.ts";
 import type { Conversation, Profile } from "../db.ts";
+import { deleteSnapshots, nameFiles } from "../snapshots.ts";
 import { Header } from "./header.tsx";
 import { Home, timeAgo } from "./home.tsx";
 import { describeLimits, shownWindows } from "./limits.ts";
@@ -20,6 +21,7 @@ import { Login } from "./login.tsx";
 import { Prompt } from "./prompt.tsx";
 import { LimitReached, Permission, Question } from "./requests.tsx";
 import { Review } from "./review.tsx";
+import { Rewind } from "./rewind.tsx";
 import { Setup } from "./setup.tsx";
 import { useTheme } from "./theme.tsx";
 import { TranscriptPart } from "./transcript.tsx";
@@ -27,7 +29,7 @@ import { TranscriptPart } from "./transcript.tsx";
 // Fes commands that open a setting of the agent, by the category ACP gives it.
 const SETTING_COMMANDS = { model: "model", effort: "thought_level", permissions: "mode" };
 
-type PickerKind = "use" | "account" | "resume" | "path" | keyof typeof SETTING_COMMANDS;
+type PickerKind = "use" | "account" | "resume" | "path" | "rewind" | keyof typeof SETTING_COMMANDS;
 type PickerItem = ListItem & { pick: () => void; remove?: () => void };
 
 const choicesOf = (option: SessionConfigOption | undefined): SessionConfigSelectOption[] =>
@@ -47,12 +49,12 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
   const { height } = useTerminalDimensions();
   const [chat, setChat] = useState(initial);
   const state = useSyncExternalStore(chat.subscribe, chat.getState);
-  const [picker, setPicker] = useState<{ kind: PickerKind; filter: string } | { kind: "setup"; agent: Profile["agent"] }>();
+  const [picker, setPicker] = useState<{ kind: PickerKind; filter: string } | { kind: "setup"; agent: Profile["agent"] } | { kind: "message"; message: Part }>();
   const [isReviewing, setIsReviewing] = useState(false);
   const [showDetails, setShowDetails] = useState(false);
   const [login, setLogin] = useState<Account>();
   // The key that does something when it is pressed again.
-  const [pressed, setPressed] = useState<"ctrl+c" | "tab">();
+  const [pressed, setPressed] = useState<"ctrl+c" | "tab" | "esc">();
   const input = useRef<TextareaRenderable>(null);
   const transcript = useRef<ScrollBoxRenderable>(null);
 
@@ -60,6 +62,7 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
   const { cwd } = chat.conversation;
   const request = state.requests[0];
   const isWorking = state.turnStartedAt !== undefined;
+  const isBusy = isWorking || state.queue.length > 0;
   const mode = settingName(state.options, "mode");
   const model = [settingName(state.options, "model"), settingName(state.options, "thought_level")].filter(Boolean).join(" · ");
   const session = state.connection === "open" ? model : state.connection === "opening" ? "opening…" : "not connected";
@@ -86,6 +89,7 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
       return chat.notice(`This conversation is now called "${argument.trim()}"`);
     }
     if (command === "clear" || command === "new") return openConversation(createConversation(cwd, state.profile.name));
+    if (command === "rewind" || command === "undo") return openRewind();
     if (command === "use" || command === "account" || command === "resume" || command === "path" || (command && command in SETTING_COMMANDS)) {
       const kind = command as PickerKind;
       const filter = argument.toLowerCase();
@@ -96,6 +100,18 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
       return setPicker({ kind, filter: argument });
     }
     chat.send(text);
+  }
+
+  function openRewind() {
+    if (isBusy) return chat.notice("Stop the reply with esc before going back.");
+    setPicker({ kind: "rewind", filter: "" });
+  }
+
+  async function rewind(message: Part, what: { code: boolean; conversation: boolean }) {
+    setPicker(undefined);
+    if (!(await chat.rewind(message, what)) || !what.conversation) return;
+    input.current!.setText(message.text);
+    input.current!.gotoBufferEnd();
   }
 
   function changeMode() {
@@ -148,7 +164,6 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
     };
   }, [renderer]);
 
-  const isBusy = isWorking || state.queue.length > 0;
   useEffect(() => {
     if (!isAway.current || (isBusy && !request)) return;
     const news = request ? "is waiting for you" : state.connection === "failed" ? "stopped with an error" : "is done";
@@ -228,9 +243,12 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
           onClose={() => setPicker(undefined)}
         />
       )}
-      {!request && !login && picker && picker.kind !== "setup" && (
+      {!request && !login && picker?.kind === "message" && (
+        <Rewind chat={chat} message={picker.message} onPick={(what) => void rewind(picker.message, what)} onClose={() => setPicker(undefined)} />
+      )}
+      {!request && !login && picker && picker.kind !== "setup" && picker.kind !== "message" && (
         <Picker
-          title={picker.kind === "use" ? "agent" : picker.kind}
+          title={picker.kind === "use" ? "agent" : picker.kind === "rewind" ? "go back to before" : picker.kind}
           initialFilter={picker.filter}
           items={pickerItems(picker.kind)}
           isOpening={state.connection === "opening"}
@@ -244,6 +262,11 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
         isActive={!request && !picker && !login && !isReviewing}
         onSubmit={submit}
         onReview={() => setIsReviewing(true)}
+        onEscape={(isTwice) => {
+          const opens = isTwice || pressed === "esc";
+          if (opens) openRewind();
+          flushSync(() => setPressed(opens || state.parts.length === 0 ? undefined : "esc"));
+        }}
         onSwitch={() => {
           if (pressed === "tab") setPicker({ kind: "use", filter: "" });
           // Drawn at once, because two quick tabs can arrive together.
@@ -275,7 +298,9 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
                 ? "Press ctrl+c again to leave"
                 : pressed === "tab"
                   ? "Press tab again to choose the agent"
-                  : [mode && `${mode} (shift+tab)`, "agents (tab tab)", "? for shortcuts"].filter(Boolean).join(" · ")}
+                  : pressed === "esc"
+                    ? "Press esc again to go back to an earlier message"
+                    : [mode && `${mode} (shift+tab)`, "agents (tab tab)", "? for shortcuts"].filter(Boolean).join(" · ")}
             </text>
             <text fg={color.faint} flexShrink={1} wrapMode="none" truncate>
               {cwd.replace(homedir(), "~")}
@@ -315,6 +340,14 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
         pick: () => setPicker({ kind: "setup", agent }),
       }));
     }
+    if (kind === "rewind") {
+      const messages = state.parts.filter(({ author, kind }) => author === "user" && kind === "text").reverse();
+      const undo = chat.undos.at(-1);
+      return [
+        ...messages.map((message) => ({ name: message.text.replaceAll("\n", " "), pick: () => setPicker({ kind: "message", message }) })),
+        ...(undo ? [{ name: "↺ Bring back the code", description: nameFiles(undo.undone), pick: () => void chat.bringBack() }] : []),
+      ];
+    }
     if (kind === "resume") {
       return listRecentConversations(cwd).map((conversation) => ({
         name: conversation.title.replaceAll("\n", " "),
@@ -327,6 +360,7 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
           // The rest of the reply would be saved after the delete.
           if (isOpen && isWorking) return chat.notice("Stop the reply with esc before deleting this conversation.");
           deleteConversation(conversation.id);
+          deleteSnapshots(conversation.id);
           if (isOpen) openConversation(createConversation(cwd, state.profile.name));
           // A new object draws the list again without the deleted row.
           setPicker({ ...picker! });

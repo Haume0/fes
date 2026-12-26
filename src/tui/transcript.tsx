@@ -86,7 +86,7 @@ export const TranscriptPart = memo(function TranscriptPart({
 }) {
   const { color, syntaxStyle } = useTheme();
 
-  if (part.kind === "notice" || part.kind === "error") {
+  if (part.kind === "notice" || part.kind === "undo" || part.kind === "error") {
     return (
       <text marginTop={1} fg={part.kind === "error" ? color.accent : color.faint} flexShrink={0}>
         {part.text}

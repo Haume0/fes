@@ -4,6 +4,7 @@ import { AGENTS, customPaths, findProgram, installCommand, installAdapter, setPa
 import type { Account } from "./agents.ts";
 import { addProfile, createConversation, db, listProfiles, listRecentConversations } from "./db.ts";
 import type { Conversation } from "./db.ts";
+import { deleteOldSnapshots } from "./snapshots.ts";
 import { update } from "./update.ts";
 
 const USAGE = `fes                       start a conversation in this folder
@@ -105,6 +106,7 @@ if (!process.stdin.isTTY || !process.stdout.isTTY) {
   process.exit(1);
 }
 
+deleteOldSnapshots();
 const lastUsed = db.query<Conversation, []>("SELECT * FROM conversations ORDER BY id DESC LIMIT 1").get();
 const conversation =
   args[0] === "--continue" ? listRecentConversations(process.cwd())[0] : createConversation(process.cwd(), lastUsed?.profile ?? profiles[0].name);

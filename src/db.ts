@@ -41,6 +41,11 @@ if (db.query<{ user_version: number }, []>("PRAGMA user_version").get()!.user_ve
   db.run("ALTER TABLE conversations ADD COLUMN title TEXT");
   db.run("PRAGMA user_version = 2");
 }
+// The code before and after each time the user took it back, as JSON, to bring it back after a mistake.
+if (db.query<{ user_version: number }, []>("PRAGMA user_version").get()!.user_version < 3) {
+  db.run("ALTER TABLE conversations ADD COLUMN undos TEXT");
+  db.run("PRAGMA user_version = 3");
+}
 
 // Keyed by agent, not by profile: claude and claude-2 continue the same native session.
 // seen_message_id is the last message that session already contains; anything newer is handed off.
@@ -50,6 +55,28 @@ db.run(`CREATE TABLE IF NOT EXISTS agent_sessions (
   session_id TEXT NOT NULL,
   seen_message_id INTEGER NOT NULL,
   PRIMARY KEY (conversation_id, agent)
+)`);
+
+// Where an agent continues after the user went back, as a point inside its session, until it is cut there. Not a column
+// of agent_sessions, because a window with an older Fes that is still open could then not add a session.
+db.run(`CREATE TABLE IF NOT EXISTS session_cuts (
+  conversation_id INTEGER NOT NULL,
+  agent TEXT NOT NULL,
+  cursor TEXT NOT NULL,
+  PRIMARY KEY (conversation_id, agent),
+  FOREIGN KEY (conversation_id, agent) REFERENCES agent_sessions(conversation_id, agent) ON DELETE CASCADE
+)`);
+
+// What it takes to go back to before a message: the project before and after the reply to it, and for agents that can
+// cut their own session the end of this reply in it. A row without an agent is the user taking changes back.
+db.run(`CREATE TABLE IF NOT EXISTS turns (
+  message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+  agent TEXT,
+  before TEXT,
+  after TEXT,
+  session_id TEXT,
+  cursor TEXT,
+  seen_message_id INTEGER
 )`);
 
 // What the agent of a profile last said about its limits. Only a running agent can be asked, so for the
@@ -68,8 +95,9 @@ db.run(`CREATE TABLE IF NOT EXISTS images (
 
 export type Profile = { name: string; agent: "claude" | "codex" | "opencode" | "antigravity" };
 export type Conversation = { id: number; cwd: string; profile: string };
-export type Message = { id: number; author: string; kind: "text" | "tool" | "shell"; text: string };
-export type AgentSession = { session_id: string; seen_message_id: number };
+export type Message = { id: number; author: string; kind: "text" | "tool" | "shell" | "undo"; text: string };
+export type AgentSession = { agent: Profile["agent"]; session_id: string; seen_message_id: number };
+export type Turn = { message_id: number; agent: Profile["agent"] | null; before: string | null; after: string | null; session_id: string | null; cursor: string | null; seen_message_id: number | null };
 // isPlan is false for a limit on one model or on extra usage, which only matters once it runs out.
 export type LimitWindow = { name: string; isPlan: boolean; usedPercent: number; resetsAt?: string };
 export type Limits = { windows: LimitWindow[]; updatedAt: number };
@@ -82,7 +110,7 @@ export const listRecentConversations = (cwd: string) =>
       `SELECT c.id, c.cwd, c.profile, COALESCE(c.title, first.text) AS title, MAX(m.created_at) AS updated_at
        FROM conversations c
        JOIN messages m ON m.conversation_id = c.id
-       JOIN messages first ON first.id = (SELECT MIN(id) FROM messages WHERE conversation_id = c.id)
+       JOIN messages first ON first.id = (SELECT MIN(id) FROM messages WHERE conversation_id = c.id AND author = 'user')
        WHERE c.cwd = ? GROUP BY c.id ORDER BY MAX(m.id) DESC LIMIT 50`,
     )
     .all(cwd);
@@ -116,7 +144,7 @@ export const deleteConversation = db.transaction((id: number) => {
   ).run(id);
   db.query("DELETE FROM agent_sessions WHERE conversation_id = ?").run(id);
   db.query("DELETE FROM messages WHERE conversation_id = ?").run(id);
-  db.query("UPDATE conversations SET title = NULL WHERE id = ?").run(id);
+  db.query("UPDATE conversations SET title = NULL, undos = NULL WHERE id = ?").run(id);
 });
 
 const ORDER = Object.keys(AGENTS);

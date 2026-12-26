@@ -276,7 +276,8 @@ export async function connectAgent(
       protocolVersion: PROTOCOL_VERSION,
       clientInfo: { name: "fes", title: "Fes", version: packageJson.version },
       // Without form support the adapters take away the agent's tool for asking the user a question.
-      clientCapabilities: { elicitation: { form: {} } },
+      // Cursors are the points where a session can be cut, for going back to an earlier message.
+      clientCapabilities: { elicitation: { form: {} }, session: { cursors: {} } },
     });
     return { agent: connection.agent, capabilities: agentCapabilities, close };
   } catch (error) {
