@@ -73,8 +73,9 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
     setChat(new Chat(conversation));
   }
 
-  function submit(text: string) {
+  function submit(input: string) {
     transcript.current?.scrollTo(transcript.current.scrollHeight);
+    const text = input.replace(/^\/btw(?=\s|$)/, "/ask");
 
     const [, command, argument = ""] = text.match(/^\/(\S+)\s*(.*)$/) ?? [];
     if (command === "exit" || command === "quit") return onExit(chat);
