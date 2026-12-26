@@ -2,7 +2,7 @@ import { flushSync, useKeyboard } from "@opentui/react";
 import { useEffect, useState } from "react";
 import { useTheme } from "./theme.tsx";
 
-export type ListItem = { name: string; description?: string; isCurrent?: boolean; isChecked?: boolean };
+export type ListItem = { name: string; description?: string; isCurrent?: boolean; isChecked?: boolean; markColor?: string };
 
 // The one selectable list of the app: pickers, permission requests, questions and slash commands.
 export function List({
@@ -49,7 +49,7 @@ export function List({
   });
 
   const first = Math.max(0, Math.min(index - Math.floor(maxRows / 2), items.length - maxRows));
-  const hasMark = items.some((item) => item.isCurrent || item.isChecked !== undefined);
+  const hasMark = items.some((item) => item.isCurrent || item.markColor || item.isChecked !== undefined);
   const nameWidth = Math.min(36, Math.max(...items.map((item) => item.name.length)) + (isNumbered ? 5 : 2));
 
   return (
@@ -63,8 +63,8 @@ export function List({
               {isSelected ? "→" : " "}
             </text>
             {hasMark && (
-              <text width={2} flexShrink={0} fg={item.isCurrent ? color.accent : isSelected ? color.text : color.muted}>
-                {item.isChecked !== undefined ? (item.isChecked ? "☒" : "☐") : item.isCurrent ? "⬢" : " "}
+              <text width={2} flexShrink={0} fg={item.markColor ?? (item.isCurrent ? color.accent : isSelected ? color.text : color.muted)}>
+                {item.isChecked !== undefined ? (item.isChecked ? "☒" : "☐") : item.isCurrent || item.markColor ? "⬢" : " "}
               </text>
             )}
             <text

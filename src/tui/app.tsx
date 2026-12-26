@@ -197,7 +197,7 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
         <box visible={!isReviewing} flexDirection="column" flexShrink={0} paddingBottom={1}>
           <box flexDirection="row" height={1} justifyContent="space-between" columnGap={2}>
             <text fg={color.text} flexShrink={0}>
-              <span fg={color.accent}>⬢</span> {state.profile.name}
+              <span fg={color.agent(state.profile.name)}>⬢</span> {state.profile.name}
             </text>
             <text fg={color.muted} flexGrow={1} flexShrink={1} wrapMode="none" truncate>
               {describeSession(state)}
@@ -244,6 +244,7 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
         name: profile.name,
         description: describeLimits(state.limits[profile.name], profile.name === state.opened.name),
         isCurrent: profile.name === state.profile.name,
+        markColor: color.agent(profile.name, profile.name === state.profile.name),
         pick: () => chat.use(profile),
       }));
       return [...agents, ...newAccounts];
@@ -253,6 +254,7 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
         name: conversation.title.replaceAll("\n", " "),
         description: `${timeAgo(conversation.updated_at)} · ${conversation.profile}`,
         isCurrent: conversation.id === chat.conversation.id,
+        markColor: color.agent(conversation.profile, conversation.id === chat.conversation.id),
         pick: () => openConversation(conversation),
         remove: () => {
           const isOpen = conversation.id === chat.conversation.id;
@@ -361,7 +363,7 @@ function Status({ state }: { state: ChatState }) {
         </text>
       ))}
       <text fg={color.text}>
-        <span fg={tick % 2 === 0 ? color.accent : color.faint}>⬢ </span>
+        <span fg={color.agent(profile.name, tick % 2 === 0)}>⬢ </span>
         <strong>{requests.length > 0 ? "Waiting for you" : turnStartedAt ? "Working" : `Opening ${profile.name}`}</strong>
         {turnStartedAt && (
           <span fg={color.faint}>

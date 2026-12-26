@@ -34,6 +34,8 @@ export function createColors(background: string, foreground: string) {
   };
   // Some themes have a soft text color, and secondary text must stay behind it.
   const textContrast = contrast(foreground, background);
+  // The colors of the figures in the header. OpenCode's logo has none, so it takes the text color.
+  const agents: Record<string, string> = { claude: readable("#d97757", 4.5), codex: readable("#6f7bf7", 4.5), opencode: foreground };
 
   return {
     text: RGBA.defaultForeground(foreground),
@@ -51,6 +53,8 @@ export function createColors(background: string, foreground: string) {
     yellow: readable("#d7a65f", 4.5),
     blue: readable("#7fb3e6", 4.5),
     teal: readable("#79c7c5", 4.5),
+    // An extra account is named after its agent, like claude-2, and has the same color.
+    agent: (profile: string, isActive = true) => mix(background, agents[profile.split("-")[0]!]!, isActive ? 1 : 0.45),
   };
 }
 

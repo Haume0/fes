@@ -134,7 +134,7 @@ export const TranscriptPart = memo(function TranscriptPart({
     <box flexDirection="column" flexShrink={0} marginTop={isToolRow && !isNewAuthor ? 0 : 1}>
       {isNewAuthor && (
         <text fg={color.muted} marginBottom={1}>
-          ⬢ {part.author}
+          <span fg={color.agent(part.author)}>⬢</span> {part.author}
         </text>
       )}
       {part.kind === "tool" ? (

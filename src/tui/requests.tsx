@@ -82,8 +82,8 @@ export function LimitReached({
       <List
         isNumbered
         items={[
-          ...others.map(({ name }) => ({ name: `Continue with ${name}`, description: describeLimits(limits[name], false) })),
-          { name: `Stay on ${profile.name}` },
+          ...others.map(({ name }) => ({ name: `Continue with ${name}`, description: describeLimits(limits[name], false), markColor: color.agent(name, false) })),
+          { name: `Stay on ${profile.name}`, markColor: color.agent(profile.name) },
         ]}
         // As with a permission, an enter meant for the input must not decide this.
         onPick={(index) => Date.now() - openedAt > 500 && answer(others[index])}
