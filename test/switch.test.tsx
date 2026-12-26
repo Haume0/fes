@@ -321,6 +321,29 @@ test("tab twice opens the list of agents, and a message waits for the chosen one
   expect(requests.slice(count).map(({ key }) => key)).toEqual(["key-codex"]);
 }, 60_000);
 
+test("an agent that is not installed is in the list and shows how to install it", async () => {
+  const find = Bun.which;
+  Bun.which = (command) => (command === "opencode" ? null : find(command));
+  try {
+    const fes = await startFes();
+    await fes.type("/use");
+    expect(await fes.waitFor("+ codex account")).toMatch(/opencode +not installed/);
+    fes.tui.mockInput.pressEscape();
+    await fes.waitFor("+ codex account", true);
+
+    await fes.type("/use opencode");
+    const guide = await fes.waitFor("Install OpenCode");
+    for (const text of [isWindows ? "npm install -g @opencode/cli" : "https://opencode.ai/v2/install", "opencode auth login"]) expect(guide).toContain(text);
+    fes.tui.mockInput.pressEscape();
+    await fes.waitFor("Install OpenCode", true);
+    // The agent stays the same, and the input has the keys again.
+    await fes.ask("still here?");
+    expect(requests.at(-1)!.key).toBe("key-claude");
+  } finally {
+    Bun.which = find;
+  }
+}, 60_000);
+
 test("the input behaves like Claude Code's", async () => {
   mkdirSync(join(cwd, "src"), { recursive: true });
   writeFileSync(join(cwd, "src/hello.ts"), "export const marker = 'FILE-CONTENT';\n");

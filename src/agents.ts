@@ -29,12 +29,37 @@ function adapterFile(agent: keyof typeof ADAPTERS) {
 
 // Claude Code and Codex speak ACP through an adapter that runs the installed CLI; the others speak it themselves.
 // Those have no login inside Fes, so the user gets the command for it.
-export const AGENTS: Record<Profile["agent"], { program: string; command: string[]; login?: string }> = {
-  claude: { program: "claude", command: [process.execPath, adapterFile("claude")] },
-  codex: { program: "codex", command: [process.execPath, adapterFile("codex")] },
-  opencode: { program: "opencode", command: ["opencode", "acp"], login: "opencode auth login" },
-  antigravity: { program: "agy", command: ["agy", "acp"], login: "agy acp --login" },
+export const AGENTS: Record<Profile["agent"], { title: string; program: string; command: string[]; login?: string; install: { unix: string; windows: string } }> = {
+  claude: {
+    title: "Claude Code",
+    program: "claude",
+    command: [process.execPath, adapterFile("claude")],
+    install: { unix: "curl -fsSL https://claude.ai/install.sh | bash", windows: "irm https://claude.ai/install.ps1 | iex" },
+  },
+  codex: {
+    title: "Codex",
+    program: "codex",
+    command: [process.execPath, adapterFile("codex")],
+    install: { unix: "curl -fsSL https://chatgpt.com/codex/install.sh | sh", windows: 'powershell -ExecutionPolicy ByPass -c "irm https://chatgpt.com/codex/install.ps1 | iex"' },
+  },
+  opencode: {
+    title: "OpenCode",
+    program: "opencode",
+    command: ["opencode", "acp"],
+    login: "opencode auth login",
+    // It has no install script for Windows.
+    install: { unix: "curl -fsSL https://opencode.ai/v2/install | bash", windows: "npm install -g @opencode/cli" },
+  },
+  antigravity: {
+    title: "Antigravity CLI",
+    program: "agy",
+    command: ["agy", "acp"],
+    login: "agy acp --login",
+    install: { unix: "curl -fsSL https://antigravity.google/cli/install.sh | bash", windows: "irm https://antigravity.google/cli/install.ps1 | iex" },
+  },
 };
+
+export const installCommand = (agent: Profile["agent"]) => AGENTS[agent].install[process.platform === "win32" ? "windows" : "unix"];
 
 // The adapters are not dependencies of the package: each brings its own copy of the agent as an optional package, over
 // 700 MB that Fes never runs, and only the one who installs can leave those out.

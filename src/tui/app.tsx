@@ -10,9 +10,10 @@ import type { Account } from "../agents.ts";
 import { Chat } from "../chat.ts";
 import type { ChatState } from "../chat.ts";
 import { addProfile, createConversation, deleteConversation, listProfiles, listRecentConversations, renameConversation } from "../db.ts";
-import type { Conversation } from "../db.ts";
+import type { Conversation, Profile } from "../db.ts";
 import { Header } from "./header.tsx";
 import { Home, timeAgo } from "./home.tsx";
+import { InstallGuide } from "./install.tsx";
 import { describeLimits, shownWindows } from "./limits.ts";
 import { List } from "./list.tsx";
 import type { ListItem } from "./list.tsx";
@@ -46,7 +47,7 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
   const { height } = useTerminalDimensions();
   const [chat, setChat] = useState(initial);
   const state = useSyncExternalStore(chat.subscribe, chat.getState);
-  const [picker, setPicker] = useState<{ kind: PickerKind; filter: string }>();
+  const [picker, setPicker] = useState<{ kind: PickerKind; filter: string } | { kind: "install"; agent: Profile["agent"] }>();
   const [isReviewing, setIsReviewing] = useState(false);
   const [showDetails, setShowDetails] = useState(false);
   const [login, setLogin] = useState<Account>();
@@ -202,7 +203,8 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
       {!isReviewing && !login && request?.kind === "question" && <Question key={request.id} {...request} />}
       {!isReviewing && !login && request?.kind === "limit" && <LimitReached key={request.id} {...request} profiles={profiles} limits={state.limits} />}
       {login && <Login key={login.name} account={login} onCopy={copy} onDone={() => finishLogin(login)} onClose={() => setLogin(undefined)} />}
-      {!request && !login && picker && (
+      {!request && !login && picker?.kind === "install" && <InstallGuide agent={picker.agent} hasMessages={state.parts.some(({ author }) => author === "user")} onCopy={copy} onClose={() => setPicker(undefined)} />}
+      {!request && !login && picker && picker.kind !== "install" && (
         <Picker
           title={picker.kind === "use" ? "agent" : picker.kind}
           initialFilter={picker.filter}
@@ -277,7 +279,10 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
         markColor: color.agent(profile.name, profile.name === state.profile.name),
         pick: () => chat.use(profile),
       }));
-      return [...agents, ...newAccounts];
+      const missing = (Object.keys(AGENTS) as Profile["agent"][])
+        .filter((agent) => !Bun.which(AGENTS[agent].program))
+        .map((agent) => ({ name: agent, description: "not installed · enter shows how", pick: () => setPicker({ kind: "install", agent }) }));
+      return [...agents, ...missing, ...newAccounts];
     }
     if (kind === "resume") {
       return listRecentConversations(cwd).map((conversation) => ({

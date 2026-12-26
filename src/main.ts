@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 import packageJson from "../package.json";
-import { AGENTS, installAdapter, startLogin } from "./agents.ts";
+import { AGENTS, installCommand, installAdapter, startLogin } from "./agents.ts";
 import type { Account } from "./agents.ts";
 import { addProfile, createConversation, db, listProfiles, listRecentConversations } from "./db.ts";
 import type { Conversation } from "./db.ts";
@@ -32,7 +32,8 @@ for (const agent of Object.keys(AGENTS) as (keyof typeof AGENTS)[]) {
 
 const profiles = listProfiles();
 if (!profiles[0]) {
-  console.error("Fes found no agent. Install Claude Code, Codex, OpenCode or Antigravity CLI first.");
+  console.error("Fes found no agent. Install one of these, then start Fes in a new terminal:");
+  for (const agent of Object.keys(AGENTS) as (keyof typeof AGENTS)[]) console.error(`\n${AGENTS[agent].title}\n  ${installCommand(agent)}`);
   process.exit(1);
 }
 

@@ -33,6 +33,8 @@ You need [Bun](https://bun.sh) and at least one of these agents, installed and l
 - OpenCode
 - Antigravity CLI (`agy`)
 
+The list of agents in Fes shows the missing ones too, with how to install them.
+
 ```bash
 bun add -g fes-agent
 ```
