@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { AGENTS, FES_HOME } from "./agents.ts";
+import { AGENTS, FES_HOME, findProgram } from "./agents.ts";
 
 mkdirSync(FES_HOME, { recursive: true });
 
@@ -125,7 +125,7 @@ export const listProfiles = () =>
   db
     .query<Profile, []>("SELECT * FROM profiles ORDER BY name")
     .all()
-    .filter(({ agent }) => Bun.which(AGENTS[agent].program))
+    .filter(({ agent }) => findProgram(agent))
     // Not by name alone: the first one is what a new user starts with, and what a reached limit offers first.
     .sort((a, b) => ORDER.indexOf(a.agent) - ORDER.indexOf(b.agent));
 

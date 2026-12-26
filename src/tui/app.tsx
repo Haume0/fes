@@ -5,7 +5,7 @@ import { writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename } from "node:path";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { AGENTS } from "../agents.ts";
+import { AGENTS, findProgram, installAdapter, loginCommand } from "../agents.ts";
 import type { Account } from "../agents.ts";
 import { Chat } from "../chat.ts";
 import type { ChatState } from "../chat.ts";
@@ -13,7 +13,6 @@ import { addProfile, createConversation, deleteConversation, listProfiles, listR
 import type { Conversation, Profile } from "../db.ts";
 import { Header } from "./header.tsx";
 import { Home, timeAgo } from "./home.tsx";
-import { InstallGuide } from "./install.tsx";
 import { describeLimits, shownWindows } from "./limits.ts";
 import { List } from "./list.tsx";
 import type { ListItem } from "./list.tsx";
@@ -21,13 +20,14 @@ import { Login } from "./login.tsx";
 import { Prompt } from "./prompt.tsx";
 import { LimitReached, Permission, Question } from "./requests.tsx";
 import { Review } from "./review.tsx";
+import { Setup } from "./setup.tsx";
 import { useTheme } from "./theme.tsx";
 import { TranscriptPart } from "./transcript.tsx";
 
 // Fes commands that open a setting of the agent, by the category ACP gives it.
 const SETTING_COMMANDS = { model: "model", effort: "thought_level", permissions: "mode" };
 
-type PickerKind = "use" | "account" | "resume" | keyof typeof SETTING_COMMANDS;
+type PickerKind = "use" | "account" | "resume" | "path" | keyof typeof SETTING_COMMANDS;
 type PickerItem = ListItem & { pick: () => void; remove?: () => void };
 
 const choicesOf = (option: SessionConfigOption | undefined): SessionConfigSelectOption[] =>
@@ -47,7 +47,7 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
   const { height } = useTerminalDimensions();
   const [chat, setChat] = useState(initial);
   const state = useSyncExternalStore(chat.subscribe, chat.getState);
-  const [picker, setPicker] = useState<{ kind: PickerKind; filter: string } | { kind: "install"; agent: Profile["agent"] }>();
+  const [picker, setPicker] = useState<{ kind: PickerKind; filter: string } | { kind: "setup"; agent: Profile["agent"] }>();
   const [isReviewing, setIsReviewing] = useState(false);
   const [showDetails, setShowDetails] = useState(false);
   const [login, setLogin] = useState<Account>();
@@ -76,7 +76,7 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
     if (command === "exit" || command === "quit") return onExit(chat);
     if (command === "diff") return setIsReviewing(true);
     if (command === "login") {
-      const { login } = AGENTS[state.profile.agent];
+      const login = loginCommand(state.profile.agent);
       if (login) return chat.notice(`Log in with \`${login}\` in another terminal.`);
       return setLogin(state.profile as Account);
     }
@@ -86,7 +86,7 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
       return chat.notice(`This conversation is now called "${argument.trim()}"`);
     }
     if (command === "clear" || command === "new") return openConversation(createConversation(cwd, state.profile.name));
-    if (command === "use" || command === "account" || command === "resume" || (command && command in SETTING_COMMANDS)) {
+    if (command === "use" || command === "account" || command === "resume" || command === "path" || (command && command in SETTING_COMMANDS)) {
       const kind = command as PickerKind;
       const filter = argument.toLowerCase();
       const matches = pickerItems(kind).filter(({ name }) => name.toLowerCase().includes(filter));
@@ -111,6 +111,22 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
     addProfile(account);
     setProfiles(listProfiles());
     chat.use(account, true);
+  }
+
+  async function useProgram(agent: Profile["agent"], program: string) {
+    const isNew = !profiles.some(({ name }) => name === agent);
+    setPicker(undefined);
+    try {
+      if (agent === "claude" || agent === "codex") await installAdapter(agent, (text) => chat.notice(text));
+    } catch (error) {
+      return chat.notice((error as Error).message);
+    }
+    addProfile({ name: agent, agent });
+    setProfiles(listProfiles());
+    chat.notice(`${AGENTS[agent].title} now runs from ${program.replace(homedir(), "~")}`);
+    // A running agent keeps the program it started with.
+    if (isNew) chat.use({ name: agent, agent });
+    else if (state.profile.agent === agent) chat.use(state.profile, true);
   }
 
   useEffect(() => {
@@ -203,8 +219,16 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
       {!isReviewing && !login && request?.kind === "question" && <Question key={request.id} {...request} />}
       {!isReviewing && !login && request?.kind === "limit" && <LimitReached key={request.id} {...request} profiles={profiles} limits={state.limits} />}
       {login && <Login key={login.name} account={login} onCopy={copy} onDone={() => finishLogin(login)} onClose={() => setLogin(undefined)} />}
-      {!request && !login && picker?.kind === "install" && <InstallGuide agent={picker.agent} hasMessages={state.parts.some(({ author }) => author === "user")} onCopy={copy} onClose={() => setPicker(undefined)} />}
-      {!request && !login && picker && picker.kind !== "install" && (
+      {!request && !login && picker?.kind === "setup" && (
+        <Setup
+          agent={picker.agent}
+          hasMessages={state.parts.some(({ author }) => author === "user")}
+          onCopy={copy}
+          onFound={(program) => void useProgram(picker.agent, program)}
+          onClose={() => setPicker(undefined)}
+        />
+      )}
+      {!request && !login && picker && picker.kind !== "setup" && (
         <Picker
           title={picker.kind === "use" ? "agent" : picker.kind}
           initialFilter={picker.filter}
@@ -264,7 +288,7 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
 
   function pickerItems(kind: PickerKind): PickerItem[] {
     const newAccounts = (["claude", "codex"] as const)
-      .filter((agent) => Bun.which(agent))
+      .filter(findProgram)
       .map((agent) => {
         let number = 2;
         while (profiles.some(({ name }) => name === `${agent}-${number}`)) number++;
@@ -280,9 +304,16 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
         pick: () => chat.use(profile),
       }));
       const missing = (Object.keys(AGENTS) as Profile["agent"][])
-        .filter((agent) => !Bun.which(AGENTS[agent].program))
-        .map((agent) => ({ name: agent, description: "not installed · enter shows how", pick: () => setPicker({ kind: "install", agent }) }));
+        .filter((agent) => !findProgram(agent))
+        .map((agent) => ({ name: agent, description: "not found · enter to install it or set its path", pick: () => setPicker({ kind: "setup", agent }) }));
       return [...agents, ...missing, ...newAccounts];
+    }
+    if (kind === "path") {
+      return (Object.keys(AGENTS) as Profile["agent"][]).map((agent) => ({
+        name: agent,
+        description: findProgram(agent)?.replace(homedir(), "~") ?? "not found",
+        pick: () => setPicker({ kind: "setup", agent }),
+      }));
     }
     if (kind === "resume") {
       return listRecentConversations(cwd).map((conversation) => ({

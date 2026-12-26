@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 import packageJson from "../package.json";
-import { AGENTS, installCommand, installAdapter, startLogin } from "./agents.ts";
+import { AGENTS, customPaths, findProgram, installCommand, installAdapter, setPath, startLogin } from "./agents.ts";
 import type { Account } from "./agents.ts";
 import { addProfile, createConversation, db, listProfiles, listRecentConversations } from "./db.ts";
 import type { Conversation } from "./db.ts";
@@ -9,6 +9,8 @@ const USAGE = `fes                       start a conversation in this folder
 fes --continue            continue the last conversation in this folder
 fes profile add <name>    log in to an extra account, e.g. claude-2 or codex-2
 fes profile list          list installed agents and extra accounts
+fes path                  show where each agent is
+fes path <agent> <path>   use an agent that Fes does not find by itself, e.g. fes path codex ~/tools/codex
 fes --version             show the version`;
 
 const args = process.argv.slice(2);
@@ -16,6 +18,21 @@ const command = args.join(" ");
 
 if (command === "--version" || command === "-v") {
   console.log(packageJson.version);
+  process.exit(0);
+}
+
+if (args[0] === "path") {
+  const agent = args[1] as keyof typeof AGENTS | undefined;
+  if (agent && (!Object.hasOwn(AGENTS, agent) || !args[2])) {
+    console.error(`Name the agent and its path, like: fes path codex ~/tools/codex\nThe agents are ${Object.keys(AGENTS).join(", ")}.`);
+    process.exit(1);
+  }
+  // "default" also works when that leaves the agent nowhere to be found.
+  if (agent && !setPath(agent, args.slice(2).join(" ")) && args[2] !== "default") {
+    console.error(`There is no ${AGENTS[agent].program} to run at ${args.slice(2).join(" ")}`);
+    process.exit(1);
+  }
+  for (const name of Object.keys(AGENTS) as (keyof typeof AGENTS)[]) console.log(`${name.padEnd(12)} ${findProgram(name) ?? "not found"}${customPaths()[name] ? " (set by you)" : ""}`);
   process.exit(0);
 }
 
@@ -27,13 +44,14 @@ if (!isAddingProfile && !["", "--continue", "profile list"].includes(command)) {
 
 // The installed agents work without any setup; "fes profile add" is only for more accounts.
 for (const agent of Object.keys(AGENTS) as (keyof typeof AGENTS)[]) {
-  if (Bun.which(AGENTS[agent].program)) addProfile({ name: agent, agent });
+  if (findProgram(agent)) addProfile({ name: agent, agent });
 }
 
 const profiles = listProfiles();
 if (!profiles[0]) {
   console.error("Fes found no agent. Install one of these, then start Fes in a new terminal:");
   for (const agent of Object.keys(AGENTS) as (keyof typeof AGENTS)[]) console.error(`\n${AGENTS[agent].title}\n  ${installCommand(agent)}`);
+  console.error("\nIs one already installed? Then tell Fes where: fes path <agent> <path>");
   process.exit(1);
 }
 
@@ -43,7 +61,7 @@ if (command === "profile list") {
 }
 
 try {
-  for (const agent of ["claude", "codex"] as const) if (Bun.which(agent)) await installAdapter(agent);
+  for (const agent of ["claude", "codex"] as const) if (findProgram(agent)) await installAdapter(agent, console.log);
 } catch (error) {
   console.error((error as Error).message);
   process.exit(1);
@@ -56,7 +74,7 @@ if (isAddingProfile) {
     console.error("Extra accounts are named after the agent: claude-2, claude-work, codex-2");
     process.exit(1);
   }
-  if (!Bun.which(agent)) {
+  if (!findProgram(agent)) {
     console.error(`Install ${agent} first; the account uses it.`);
     process.exit(1);
   }

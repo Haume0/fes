@@ -14,6 +14,7 @@ import { useTheme } from "./theme.tsx";
 const FES_COMMANDS = [
   { name: "use", description: "Continue with another agent or account" },
   { name: "account", description: "Add another Claude Code or Codex account" },
+  { name: "path", description: "Set where an agent is installed" },
   { name: "login", description: "Log in to this agent again" },
   { name: "model", description: "Choose the model" },
   { name: "effort", description: "Choose how long the model thinks" },

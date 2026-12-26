@@ -11,7 +11,7 @@ import type {
 } from "@agentclientprotocol/sdk/unstable";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import packageJson from "../package.json";
 import type { Profile } from "./db.ts";
 
@@ -28,44 +28,76 @@ function adapterFile(agent: keyof typeof ADAPTERS) {
 }
 
 // Claude Code and Codex speak ACP through an adapter that runs the installed CLI; the others speak it themselves.
-// Those have no login inside Fes, so the user gets the command for it.
-export const AGENTS: Record<Profile["agent"], { title: string; program: string; command: string[]; login?: string; install: { unix: string; windows: string } }> = {
+// Those have no login inside Fes, so the user gets the command for it (see loginCommand).
+export const AGENTS: Record<Profile["agent"], { title: string; program: string; login?: string; install: { unix: string; windows: string } }> = {
   claude: {
     title: "Claude Code",
     program: "claude",
-    command: [process.execPath, adapterFile("claude")],
     install: { unix: "curl -fsSL https://claude.ai/install.sh | bash", windows: "irm https://claude.ai/install.ps1 | iex" },
   },
   codex: {
     title: "Codex",
     program: "codex",
-    command: [process.execPath, adapterFile("codex")],
     install: { unix: "curl -fsSL https://chatgpt.com/codex/install.sh | sh", windows: 'powershell -ExecutionPolicy ByPass -c "irm https://chatgpt.com/codex/install.ps1 | iex"' },
   },
   opencode: {
     title: "OpenCode",
     program: "opencode",
-    command: ["opencode", "acp"],
-    login: "opencode auth login",
+    login: "auth login",
     // It has no install script for Windows.
     install: { unix: "curl -fsSL https://opencode.ai/v2/install | bash", windows: "npm install -g @opencode/cli" },
   },
   antigravity: {
     title: "Antigravity CLI",
     program: "agy",
-    command: ["agy", "acp"],
-    login: "agy acp --login",
+    login: "acp --login",
     install: { unix: "curl -fsSL https://antigravity.google/cli/install.sh | bash", windows: "irm https://antigravity.google/cli/install.ps1 | iex" },
   },
 };
 
 export const installCommand = (agent: Profile["agent"]) => AGENTS[agent].install[process.platform === "win32" ? "windows" : "unix"];
 
+// Where the user said an agent is. Not in the database, which already needs the agents when it opens.
+const PATHS_FILE = join(FES_HOME, "paths.json");
+export const customPaths = (): Partial<Record<Profile["agent"], string>> => (existsSync(PATHS_FILE) ? JSON.parse(readFileSync(PATHS_FILE, "utf8")) : {});
+
+// An agent that is no longer at its own path can still be on the PATH.
+export const findProgram = (agent: Profile["agent"]) => Bun.which(customPaths()[agent] ?? "") ?? Bun.which(AGENTS[agent].program);
+
+// Takes what a file manager or a terminal gives: the program or its folder, with quotes, "~" or escaped spaces.
+// "default" goes back to the PATH. Changes nothing and returns null when there is no such program.
+export function setPath(agent: Profile["agent"], input: string) {
+  const paths = customPaths();
+  if (input.trim() === "default") {
+    delete paths[agent];
+  } else {
+    const typed = input.trim().replace(/^(["'])(.*)\1$/, "$2").replace(/^~(?=[/\\])/, homedir());
+    const path = resolve(process.platform === "win32" ? typed : typed.replace(/\\(.)/g, "$1"));
+    const program = statSync(path, { throwIfNoEntry: false })?.isDirectory() ? Bun.which(AGENTS[agent].program, { PATH: path }) : Bun.which(path);
+    if (!program) return null;
+    paths[agent] = program;
+  }
+  writeFileSync(PATHS_FILE, JSON.stringify(paths, null, 2));
+  return findProgram(agent);
+}
+
+export function loginCommand(agent: Profile["agent"]) {
+  const { program, login } = AGENTS[agent];
+  if (!login) return undefined;
+  const path = findProgram(agent);
+  if (!path || path === Bun.which(program)) return `${program} ${login}`;
+  // PowerShell only runs a quoted path after "&".
+  return `${process.platform === "win32" ? "& " : ""}"${path}" ${login}`;
+}
+
+const agentCommand = (agent: Profile["agent"]) =>
+  agent === "claude" || agent === "codex" ? [process.execPath, adapterFile(agent)] : [findProgram(agent) ?? AGENTS[agent].program, "acp"];
+
 // The adapters are not dependencies of the package: each brings its own copy of the agent as an optional package, over
 // 700 MB that Fes never runs, and only the one who installs can leave those out.
-export async function installAdapter(agent: keyof typeof ADAPTERS) {
+export async function installAdapter(agent: keyof typeof ADAPTERS, onDownload: (text: string) => void) {
   if (existsSync(adapterFile(agent))) return;
-  console.log(`Setting up ${agent} for the first time…`);
+  onDownload(`Setting up ${agent} for the first time…`);
   mkdirSync(join(FES_HOME, "adapters"), { recursive: true });
   // Moved into place when it is complete, so that an interrupted download starts over the next time.
   const download = mkdtempSync(join(FES_HOME, "adapters", "download-"));
@@ -111,8 +143,8 @@ const accountHome = (name: string) => join(FES_HOME, "profiles", name);
 function profileEnv({ name, agent }: Profile) {
   const env: Record<string, string | undefined> = {
     ...process.env,
-    CLAUDE_CODE_EXECUTABLE: Bun.which("claude") ?? undefined,
-    CODEX_PATH: Bun.which("codex") ?? undefined,
+    CLAUDE_CODE_EXECUTABLE: findProgram("claude") ?? undefined,
+    CODEX_PATH: findProgram("codex") ?? undefined,
   };
   // A profile named just like its agent is the installed agent with its own login. Its home variable stays
   // as it is: setting it, even to the default path, makes Claude Code look for another login.
@@ -167,7 +199,7 @@ export async function sharedMcpServers({ name, agent }: Profile, cwd: string): P
 // The agent's own CLI does the login; Fes never reads or stores a token.
 export function startLogin(account: Account, stdio: "inherit" | "pipe") {
   if (account.name !== account.agent) createAccountHome(account);
-  return Bun.spawn([...AGENTS[account.agent].command, ...ACCOUNTS[account.agent].login], {
+  return Bun.spawn([...agentCommand(account.agent), ...ACCOUNTS[account.agent].login], {
     env: profileEnv(account),
     stdio: [stdio, stdio, stdio],
     // For killTree. In the terminal ctrl+c has to reach the login, which it would not in a group of its own.
@@ -201,7 +233,7 @@ export async function connectAgent(
   // Again at every start, because settings can be added to the installed agent after the account was.
   if (profile.name !== profile.agent) createAccountHome(profile as Account);
   mkdirSync(join(FES_HOME, "logs"), { recursive: true });
-  const child = Bun.spawn(AGENTS[profile.agent].command, {
+  const child = Bun.spawn(agentCommand(profile.agent), {
     env: profileEnv(profile),
     stdin: "pipe",
     stdout: "pipe",

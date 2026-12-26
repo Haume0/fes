@@ -15,7 +15,7 @@ import type {
   SystemPrompt,
   UsageUpdate,
 } from "@agentclientprotocol/sdk/unstable";
-import { AGENTS, connectAgent, killTree, sharedMcpServers } from "./agents.ts";
+import { connectAgent, killTree, loginCommand, sharedMcpServers } from "./agents.ts";
 import { db, listLimits, listProfiles, saveLimits } from "./db.ts";
 import type { AgentSession, Conversation, Limits, Message, Profile } from "./db.ts";
 import { withHistory } from "./handoff.ts";
@@ -485,7 +485,7 @@ export class Chat {
   private fail(error: unknown) {
     const { opened: profile, parts } = this.state;
     const text = errorText(error);
-    const { login } = AGENTS[profile.agent];
+    const login = loginCommand(profile.agent);
     const isLogin = /authentication required|not logged in|please run \/login/i.test(text);
     // Claude Code also writes an API error as its reply, so do not show the same line twice.
     if (!parts.at(-1)?.text || !text.includes(parts.at(-1)!.text.trim())) this.addPart({ author: "fes", kind: "error", text });

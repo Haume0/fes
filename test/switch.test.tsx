@@ -28,7 +28,7 @@ Object.assign(process.env, {
 
 // Bun.which looks at the PATH the process started with, not at the one set above.
 const which = Bun.which;
-Bun.which = (command) => which(command, { PATH: process.env.PATH });
+Bun.which = (command, options) => which(command, { PATH: process.env.PATH, ...options });
 
 const requests: { key: string; model: string; body: string; tools: string }[] = [];
 let rejectEncryptedFor = "";
@@ -323,11 +323,11 @@ test("tab twice opens the list of agents, and a message waits for the chosen one
 
 test("an agent that is not installed is in the list and shows how to install it", async () => {
   const find = Bun.which;
-  Bun.which = (command) => (command === "opencode" ? null : find(command));
+  Bun.which = (command, options) => (command === "opencode" && !options ? null : find(command, options));
   try {
     const fes = await startFes();
     await fes.type("/use");
-    expect(await fes.waitFor("+ codex account")).toMatch(/opencode +not installed/);
+    expect(await fes.waitFor("+ codex account")).toMatch(/opencode +not found/);
     fes.tui.mockInput.pressEscape();
     await fes.waitFor("+ codex account", true);
 
@@ -340,6 +340,48 @@ test("an agent that is not installed is in the list and shows how to install it"
     await fes.ask("still here?");
     expect(requests.at(-1)!.key).toBe("key-claude");
   } finally {
+    Bun.which = find;
+  }
+}, 60_000);
+
+test("an agent outside the PATH runs from the path the user gives", async () => {
+  const { findProgram, setPath } = await import("../src/agents.ts");
+  const folder = join(root, "odd place");
+  mkdirSync(folder);
+  // The same program under another path; the one on the PATH disappears.
+  const program = isWindows ? "codex.cmd" : "codex";
+  if (isWindows) writeFileSync(join(folder, program), readFileSync(join(bin, program)));
+  else symlinkSync(realpathSync(join(bin, program)), join(folder, program));
+  const find = Bun.which;
+  Bun.which = (command, options) => (command === "codex" && !options ? null : find(command, options));
+  try {
+    expect(findProgram("codex")).toBeNull();
+    const fes = await startFes();
+    await fes.type("/use codex");
+    await fes.waitFor("Install Codex");
+    await fes.type(join(root, "nowhere"));
+    await fes.waitFor("There is no codex to run there");
+    for (let i = 0; i < join(root, "nowhere").length; i++) fes.tui.mockInput.pressBackspace();
+    await fes.type(`"${folder}"`);
+    await fes.waitFor("Codex now runs from");
+    await fes.waitFor("Opening", true);
+    await fes.ask("who are you?");
+    expect(requests.at(-1)!.key).toBe("key-codex");
+    expect(findProgram("codex")).toBe(join(folder, program));
+
+    await fes.type("/path codex");
+    await fes.waitFor("Where Codex is");
+    fes.tui.mockInput.pressEscape();
+    await fes.waitFor("Where Codex is", true);
+
+    // The other ways to write the same path, and back to the PATH.
+    expect(setPath("codex", join(folder, program))).toBe(join(folder, program));
+    if (!isWindows) expect(setPath("codex", join(folder, program).replaceAll(" ", "\\ "))).toBe(join(folder, program));
+    expect(setPath("codex", join(root, "nowhere"))).toBeNull();
+    expect(findProgram("codex")).toBe(join(folder, program));
+    expect(setPath("codex", "default")).toBeNull();
+  } finally {
+    setPath("codex", "default");
     Bun.which = find;
   }
 }, 60_000);

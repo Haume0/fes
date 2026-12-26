@@ -33,7 +33,11 @@ You need [Bun](https://bun.sh) and at least one of these agents, installed and l
 - OpenCode
 - Antigravity CLI (`agy`)
 
-The list of agents in Fes shows the missing ones too, with how to install them.
+The list of agents in Fes shows the missing ones too, with how to install them. If one is already installed in an unusual place, paste its path there, or run:
+
+```sh
+fes path codex ~/tools/codex
+```
 
 ```bash
 bun add -g fes-agent
@@ -123,6 +127,7 @@ An extra account has its own login and shares the rest with the installed agent:
 | `/resume`, `/clear` | open an earlier conversation, start a new one; `ctrl+d` in the list deletes one |
 | `/rename checkout bug` | give the conversation a name for the `/resume` list |
 | `/account`, `/login` | add an account, log in to the current one again |
+| `/path` | see or change where an agent is installed |
 | `/diff` | review the changes |
 
 </details>
