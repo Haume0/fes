@@ -1,6 +1,6 @@
 {
   "name": "fes-agent",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "One conversation in your terminal, with Claude Code, Codex, OpenCode or Antigravity and any of your accounts.",
   "keywords": [
     "claude-code",
