@@ -29,6 +29,8 @@ db.run(`CREATE TABLE IF NOT EXISTS messages (
   author TEXT NOT NULL,
   text TEXT NOT NULL
 )`);
+// Without it the list of conversations reads all messages once for each of them, which takes seconds at a few hundred.
+db.run("CREATE INDEX IF NOT EXISTS messages_of_conversation ON messages(conversation_id)");
 
 // Databases from the first prototype have neither column.
 if (db.query<{ user_version: number }, []>("PRAGMA user_version").get()!.user_version < 1) {
