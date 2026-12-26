@@ -502,6 +502,24 @@ test("a reply is saved while it is still being written, and a notice does not sp
   expect(saved()[1]).not.toStartWith("The first");
 }, 60_000);
 
+test("a conversation gets a name for the list, and loses it when it is deleted", async () => {
+  const { db, listRecentConversations } = await import("../src/db.ts");
+  const fes = await startFes();
+  await fes.ask("NAMELESS question");
+  await fes.type("/rename");
+  await fes.waitFor("Write the name after the command");
+  await fes.type("/rename checkout bug");
+  await fes.waitFor('now called "checkout bug"');
+  await fes.type("/resume");
+  expect(await fes.waitFor("ctrl+d to delete")).toContain("⬢ checkout bug");
+  expect(listRecentConversations(cwd)[0]!.title).toBe("checkout bug");
+
+  fes.tui.mockInput.pressKey("d", { ctrl: true });
+  fes.tui.mockInput.pressEnter();
+  await fes.waitFor("Press enter to delete", true);
+  expect(db.query("SELECT 1 FROM conversations WHERE title = 'checkout bug'").get()).toBeNull();
+}, 60_000);
+
 test("a conversation can be deleted, also the open one", async () => {
   const { db } = await import("../src/db.ts");
   const addImage = () => db.query<{ id: number }, []>("INSERT INTO images (mime_type, data) VALUES ('image/png', x'00') RETURNING id").get()!.id;

@@ -119,6 +119,7 @@ An extra account has its own login and shares the rest with the installed agent:
 | `ctrl+c` | stop or clear the input; twice to leave |
 | `/use codex` | go straight to an agent or account |
 | `/resume`, `/clear` | open an earlier conversation, start a new one; `ctrl+d` in the list deletes one |
+| `/rename checkout bug` | give the conversation a name for the `/resume` list |
 | `/account`, `/login` | add an account, log in to the current one again |
 | `/diff` | review the changes |
 

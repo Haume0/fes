@@ -9,7 +9,7 @@ import { AGENTS } from "../agents.ts";
 import type { Account } from "../agents.ts";
 import { Chat } from "../chat.ts";
 import type { ChatState } from "../chat.ts";
-import { addProfile, createConversation, deleteConversation, listProfiles, listRecentConversations } from "../db.ts";
+import { addProfile, createConversation, deleteConversation, listProfiles, listRecentConversations, renameConversation } from "../db.ts";
 import type { Conversation } from "../db.ts";
 import { Header } from "./header.tsx";
 import { Home, timeAgo } from "./home.tsx";
@@ -78,6 +78,11 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
       const { login } = AGENTS[state.profile.agent];
       if (login) return chat.notice(`Log in with \`${login}\` in another terminal.`);
       return setLogin(state.profile as Account);
+    }
+    if (command === "rename") {
+      if (!argument.trim()) return chat.notice("Write the name after the command, like /rename checkout bug");
+      renameConversation(chat.conversation.id, argument.trim());
+      return chat.notice(`This conversation is now called "${argument.trim()}"`);
     }
     if (command === "clear" || command === "new") return openConversation(createConversation(cwd, state.profile.name));
     if (command === "use" || command === "account" || command === "resume" || (command && command in SETTING_COMMANDS)) {

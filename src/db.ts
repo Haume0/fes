@@ -36,6 +36,11 @@ if (db.query<{ user_version: number }, []>("PRAGMA user_version").get()!.user_ve
   db.run("ALTER TABLE messages ADD COLUMN created_at INTEGER NOT NULL DEFAULT 0");
   db.run("PRAGMA user_version = 1");
 }
+// The name the user gave a conversation. Without one the list shows the first message.
+if (db.query<{ user_version: number }, []>("PRAGMA user_version").get()!.user_version < 2) {
+  db.run("ALTER TABLE conversations ADD COLUMN title TEXT");
+  db.run("PRAGMA user_version = 2");
+}
 
 // Keyed by agent, not by profile: claude and claude-2 continue the same native session.
 // seen_message_id is the last message that session already contains; anything newer is handed off.
@@ -74,7 +79,7 @@ export type RecentConversation = Conversation & { title: string; updated_at: num
 export const listRecentConversations = (cwd: string) =>
   db
     .query<RecentConversation, [string]>(
-      `SELECT c.*, first.text AS title, MAX(m.created_at) AS updated_at
+      `SELECT c.id, c.cwd, c.profile, COALESCE(c.title, first.text) AS title, MAX(m.created_at) AS updated_at
        FROM conversations c
        JOIN messages m ON m.conversation_id = c.id
        JOIN messages first ON first.id = (SELECT MIN(id) FROM messages WHERE conversation_id = c.id)
@@ -96,6 +101,8 @@ export const listPrompts = (cwd: string) =>
 export const createConversation = (cwd: string, profile: string) =>
   db.query<Conversation, [string, string]>("INSERT INTO conversations (cwd, profile) VALUES (?, ?) RETURNING *").get(cwd, profile)!;
 
+export const renameConversation = (id: number, title: string) => db.query("UPDATE conversations SET title = ? WHERE id = ?").run(title, id);
+
 // The empty row stays, and drops out of the list like any conversation without a message: SQLite would give its id to
 // the next conversation, and another window that still has this one open would write into that.
 export const deleteConversation = db.transaction((id: number) => {
@@ -109,6 +116,7 @@ export const deleteConversation = db.transaction((id: number) => {
   ).run(id);
   db.query("DELETE FROM agent_sessions WHERE conversation_id = ?").run(id);
   db.query("DELETE FROM messages WHERE conversation_id = ?").run(id);
+  db.query("UPDATE conversations SET title = NULL WHERE id = ?").run(id);
 });
 
 const ORDER = Object.keys(AGENTS);
