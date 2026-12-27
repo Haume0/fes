@@ -95,7 +95,7 @@ A different agent gets the original messages, not a summary. It sees which tools
 
 - It cannot change your files, whatever you allow in its own settings. Claude Code and Codex can still run commands that only read, such as `git diff`. OpenCode can only read and search files.
 - Every question starts a new session with the whole conversation and counts towards the limit of that account.
-- `/ask` alone shows the list, and `/btw` does the same as `/ask`. Antigravity is not in it yet.
+- `/ask` alone shows the list. Antigravity is not in it yet.
 
 ## Reviewing changes
 

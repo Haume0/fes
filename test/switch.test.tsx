@@ -1063,7 +1063,7 @@ test("another agent answers a question without changing anything", async () => {
   await $`git init -q ${cwd}`.quiet();
   const { tui, waitFor, type, ask, goBack } = await startFes();
   await ask("the secret word is TEAL-HARE");
-  await type("/btw codex CODEX-WRITE is it right?");
+  await type("/ask codex CODEX-WRITE is it right?");
   await waitFor("codex is answering");
   let frame = await waitFor("is answering", true);
   expect(frame).toMatch(/⬢ codex · asked[^]*✗ echo hi > note.txt[^]*reply \d+/);
@@ -1080,7 +1080,7 @@ test("another agent answers a question without changing anything", async () => {
   expect(requests.at(-1)!.body.split("TEAL-HARE")).toHaveLength(2);
 
   // Without a name the list opens and the question waits.
-  await type("/btw who is best?");
+  await type("/ask who is best?");
   await waitFor("type to filter");
   await tui.mockInput.typeText("claude-2");
   await waitFor("→ ⬢ claude-2");
