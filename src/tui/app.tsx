@@ -13,6 +13,7 @@ import { addProfile, createConversation, deleteConversation, listProfiles, listR
 import type { Conversation, Profile } from "../db.ts";
 import { readSettings, saveSettings } from "../settings.ts";
 import { deleteSnapshots, nameFiles } from "../snapshots.ts";
+import { Aside } from "./aside.tsx";
 import { Header } from "./header.tsx";
 import { Home, timeAgo } from "./home.tsx";
 import { describeLimits, shownWindows } from "./limits.ts";
@@ -114,6 +115,12 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
       if (question) return chat.send(text);
       return writeInput(`/ask ${name} `);
     }
+    if (command === "btw") {
+      const question = text.slice(4).trim();
+      if (!question) return chat.notice("Write the question after the command, like /btw what does this function do?");
+      if (!READ_ONLY_MODES[state.profile.agent]) return chat.notice(`${state.profile.name} cannot answer /btw yet, because Fes cannot make sure that it only reads.`);
+      return chat.askAside(question);
+    }
     if (command === "rewind" || command === "undo") return openRewind();
     if (command === "use" || command === "account" || command === "resume" || command === "path" || (command && command in SETTING_COMMANDS)) {
       const kind = command as PickerKind;
@@ -209,6 +216,7 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
       key.preventDefault();
       if (login) setLogin(undefined);
       else if (picker) setPicker(undefined);
+      else if (state.aside && !request) chat.closeAside();
       else if (isWorking) chat.stop();
       else if (input.current?.plainText) input.current.setText("");
       else if (pressed === "ctrl+c") onExit(chat);
@@ -216,10 +224,10 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
     } else if (key.ctrl && key.name === "o") {
       key.preventDefault();
       setShowDetails(!showDetails);
-    } else if ((key.name === "pageup" || key.name === "pagedown") && request?.kind !== "permission") {
+    } else if ((key.name === "pageup" || key.name === "pagedown") && request?.kind !== "permission" && !state.aside) {
       key.preventDefault();
       transcript.current?.scrollBy(key.name === "pageup" ? -0.5 : 0.5, "viewport");
-    } else if (key.name === "tab" && key.shift && !picker && !request && !login) {
+    } else if (key.name === "tab" && key.shift && !picker && !request && !login && !state.aside) {
       key.preventDefault();
       changeMode();
     } else if (key.name === "escape" && request?.kind === "permission" && !login) {
@@ -286,11 +294,12 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
           onEverywhere={picker.kind === "resume" ? () => setPicker({ ...picker, isEverywhere: !picker.isEverywhere }) : undefined}
         />
       )}
+      {!isReviewing && !request && !login && !picker && state.aside && <Aside {...state.aside} onClose={() => chat.closeAside()} />}
       <Prompt
         chat={chat}
         state={state}
         input={input}
-        isActive={!request && !picker && !login && !isReviewing}
+        isActive={!request && !picker && !login && !isReviewing && !state.aside}
         onSubmit={submit}
         onReview={() => setIsReviewing(true)}
         onEscape={(isTwice) => {
@@ -502,7 +511,7 @@ function Picker({
 
 function Status({ state }: { state: ChatState }) {
   const { color } = useTheme();
-  const { plan, turnStartedAt, connection, opened, profile, requests, queue, canSteer, asked } = state;
+  const { plan, turnStartedAt, connection, opened, profile, requests, queue, canSteer, asked, aside } = state;
   const isBusy = turnStartedAt !== undefined || (connection === "opening" && opened.name === profile.name);
   const [tick, setTick] = useState(0);
   useEffect(() => {
@@ -546,7 +555,7 @@ function Status({ state }: { state: ChatState }) {
           <span fg={color.faint}>
             {" "}
             {time}
-            {requests.length === 0 && " · esc to stop"}
+            {requests.length === 0 && !aside && " · esc to stop"}
           </span>
         )}
       </text>

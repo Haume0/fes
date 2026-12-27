@@ -97,6 +97,12 @@ A different agent gets the original messages, not a summary. It sees which tools
 - Every question starts a new session with the whole conversation and counts towards the limit of that account.
 - `/ask` alone shows the list. Antigravity is not in it yet.
 
+## A quick question
+
+`/btw what does this function do?` asks the agent you are working with, also while it works. The answer shows up above the input and is gone when you close it: the work goes on, and nothing of it goes into the conversation.
+
+It answers in a second session that gets the messages of the conversation. It can read a file but not change one, and counts towards the same limit. Antigravity cannot do this yet.
+
 ## Reviewing changes
 
 Press `↓` to go through everything that is not committed, file by file, with the agent that changed it.
@@ -157,6 +163,7 @@ An extra account has its own login and shares the rest with the installed agent:
 | `shift+enter`, `alt+enter` or `ctrl+j` | new line |
 | `ctrl+c` | stop or clear the input; twice to leave |
 | `/ask codex is this right?` | ask another agent without switching to it |
+| `/btw what does this do?` | ask a quick question that stays out of the conversation |
 | `/use codex` | go straight to an agent or account |
 | `/resume`, `/clear` | open an earlier conversation in this folder, start a new one; in the list, `ctrl+a` shows all projects (Fes asks before it changes the folder) and `ctrl+d` twice deletes one |
 | `/config` | the settings of Fes, such as what a message does while an agent works |
@@ -168,7 +175,7 @@ An extra account has its own login and shares the rest with the installed agent:
 
 </details>
 
-You can keep typing while the agent works. Claude Code, Codex and OpenCode get your message right away and read it after the step they are on. Antigravity cannot do that, so there it waits until the reply is done, as `!` and `/` commands always do. To let every message wait, set **Preferred follow-up** to `queue` in `/config`.
+You can keep typing while the agent works. Claude Code, Codex and OpenCode get your message right away and read it after the step they are on. Antigravity cannot do that, so there it waits until the reply is done, as `!` and most `/` commands always do. To let every message wait, set **Preferred follow-up** to `queue` in `/config`.
 
 When you are in another window, Fes sends a notification as soon as the agent is done or waits for your answer. In a terminal without notifications it rings the bell.
 

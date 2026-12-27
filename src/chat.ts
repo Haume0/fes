@@ -42,6 +42,9 @@ export type Part = {
   // What the database has of this part, which can still be growing.
   saved?: { id: number; text: string };
 };
+// A question of /btw and its answer, which are only shown and never become part of the conversation.
+export type Aside = { author: string; question: string; answer: string; isAnswering: boolean; isError?: boolean };
+
 export type AgentRequest =
   | { id: number; kind: "permission"; request: RequestPermissionRequest; answer: (response: RequestPermissionResponse) => void }
   | { id: number; kind: "question"; request: CreateElicitationRequest; answer: (response: CreateElicitationResponse) => void }
@@ -66,6 +69,7 @@ export type ChatState = {
   usage: UsageUpdate | undefined;
   // By profile name.
   limits: Record<string, Limits>;
+  aside: Aside | undefined;
 };
 
 // The adapters start the agents through their SDK, and Claude then tells the user it runs non-interactively.
@@ -97,6 +101,7 @@ const LOGGED_OUT = /authentication required|not logged in|please run \/login/i;
 
 // Without this an agent in its plan mode answers with a plan, and Codex tries to edit and is stopped.
 const ASKED = "The user asks you for a second opinion while another agent does the work. You can read the project but not change it, so only answer the question, without a plan and without editing anything.";
+const ASKED_ASIDE = "The user has a quick question on the side, while you go on with the work in another session. Answer it briefly from the conversation, and only read a file when the answer is not in it. Do not edit anything and do not go on with the work.";
 
 // "/ask codex is this right?"
 const ASK = /^\/ask\s+(\S+)\s+([\s\S]+)$/;
@@ -116,7 +121,10 @@ export class Chat {
   private promptId: number | undefined;
   private steering: Promise<void> = Promise.resolve();
   // The session that answers an /ask.
-  private asking: { agent: Awaited<ReturnType<typeof connectAgent>>["agent"]; sessionId: string } | undefined;
+  private asking: Awaited<ReturnType<Chat["openReader"]>> | undefined;
+  // The session that answers a /btw, until the user closes the answer.
+  private aside: ReturnType<Chat["openReader"]> | undefined;
+  private answering: Promise<void> = Promise.resolve();
   private savedParts = 0;
   // Whether the agent's own session contains every saved message.
   private agentIsUpToDate = false;
@@ -146,6 +154,7 @@ export class Chat {
       commands: [],
       usage: undefined,
       limits: listLimits(),
+      aside: undefined,
     };
     this.savedParts = this.state.parts.length;
     this.start(this.state.profile);
@@ -309,23 +318,52 @@ export class Chat {
     const now = (await takeSnapshot(this.conversation.cwd, this.conversation.id)) ?? null;
     db.query("INSERT INTO turns (message_id, before, after) VALUES (?, ?, ?)").run(promptId, now, now);
 
-    let connection: Awaited<ReturnType<typeof connectAgent>> | undefined;
+    let reader: Awaited<ReturnType<Chat["openReader"]>> | undefined;
     try {
-      connection = await connectAgent(
-        profile,
-        {
-          onUpdate: (update) => {
-            if (["agent_message_chunk", "tool_call", "tool_call_update"].includes(update.sessionUpdate)) this.receive(update, profile.name);
-          },
-          onLimits: (pools) => this.receiveLimits(profile, pools),
-          onPermission: async ({ options }) => {
-            const decline = options.find(({ kind }) => kind === "reject_once");
-            return { outcome: decline ? { outcome: "selected", optionId: decline.optionId } : { outcome: "cancelled" } };
-          },
-          onQuestion: async () => ({ action: "decline" }),
+      reader = await this.openReader(profile, (update) => {
+        if (["agent_message_chunk", "tool_call", "tool_call_update"].includes(update.sessionUpdate)) this.receive(update, profile.name);
+      });
+      if (!this.stopped) {
+        this.asking = reader;
+        const history = db.query<Message, [number, number]>("SELECT * FROM messages WHERE conversation_id = ? AND id < ? ORDER BY id").all(this.conversation.id, promptId);
+        const message = withHistory(history, `${ASKED}\n\n${question}`);
+        const images = imagesIn(message);
+        if (images.length > 0 && !reader.capabilities?.promptCapabilities?.image) this.notice(`${profile.name} cannot see images.`);
+        const { stopReason } = await reader.agent.request(methods.agent.session.prompt, { sessionId: reader.sessionId, prompt: [{ type: "text", text: message }, ...images] });
+        // Codex ends its reply when it is not allowed to do something.
+        if (stopReason === "cancelled" && !this.stopped) this.notice(`${profile.name} wanted to change something and stopped, because with /ask it can only read.`);
+      }
+      if (this.stopped) this.notice("Stopped");
+    } catch (error) {
+      this.showError(error);
+      if (LOGGED_OUT.test(errorText(error))) this.notice(`Log in to ${profile.name} first: switch to it with /use ${profile.name}.`);
+    }
+
+    this.asking = undefined;
+    // Its end takes a moment that only the next switch has to wait for.
+    const closing = reader?.close();
+    this.switching = this.switching.then(() => closing);
+    clearInterval(saving);
+    this.set({ turnStartedAt: undefined, parts: this.state.parts.map((part) => (part.status === "running" ? { ...part, status: "failed" } : part)) });
+    this.save();
+  }
+
+  // Opens another session, next to the one of the conversation, that can read the project but not change it.
+  private async openReader(profile: Profile, onUpdate: (update: SessionUpdate) => void) {
+    const connection = await connectAgent(
+      profile,
+      {
+        onUpdate,
+        onLimits: (pools) => this.receiveLimits(profile, pools),
+        onPermission: async ({ options }) => {
+          const decline = options.find(({ kind }) => kind === "reject_once");
+          return { outcome: decline ? { outcome: "selected", optionId: decline.optionId } : { outcome: "cancelled" } };
         },
-        true,
-      );
+        onQuestion: async () => ({ action: "decline" }),
+      },
+      true,
+    );
+    try {
       const { agent, capabilities } = connection;
       const { sessionId, configOptions } = await agent.request(methods.agent.session.new, {
         cwd: this.conversation.cwd,
@@ -338,30 +376,56 @@ export class Chat {
       const value = READ_ONLY_MODES[profile.agent]!;
       const changed = mode ? (await agent.request(methods.agent.session.setConfigOption, { sessionId, configId: mode.id, value })).configOptions : [];
       if (changed.find(({ category }) => category === "mode")?.currentValue !== value) throw new Error(`${profile.name} has no mode that only reads, so it was not asked.`);
-
-      if (!this.stopped) {
-        this.asking = { agent, sessionId };
-        const history = db.query<Message, [number, number]>("SELECT * FROM messages WHERE conversation_id = ? AND id < ? ORDER BY id").all(this.conversation.id, promptId);
-        const message = withHistory(history, `${ASKED}\n\n${question}`);
-        const images = imagesIn(message);
-        if (images.length > 0 && !capabilities?.promptCapabilities?.image) this.notice(`${profile.name} cannot see images.`);
-        const { stopReason } = await agent.request(methods.agent.session.prompt, { sessionId, prompt: [{ type: "text", text: message }, ...images] });
-        // Codex ends its reply when it is not allowed to do something.
-        if (stopReason === "cancelled" && !this.stopped) this.notice(`${profile.name} wanted to change something and stopped, because with /ask it can only read.`);
-      }
-      if (this.stopped) this.notice("Stopped");
+      return { ...connection, sessionId };
     } catch (error) {
-      this.showError(error);
-      if (LOGGED_OUT.test(errorText(error))) this.notice(`Log in to ${profile.name} first: switch to it with /use ${profile.name}.`);
+      await connection.close();
+      throw error;
     }
+  }
 
-    this.asking = undefined;
-    // Its end takes a moment that only the next switch has to wait for.
-    const closing = connection?.close();
-    this.switching = this.switching.then(() => closing);
-    clearInterval(saving);
-    this.set({ turnStartedAt: undefined, parts: this.state.parts.map((part) => (part.status === "running" ? { ...part, status: "failed" } : part)) });
-    this.save();
+  // Answers a question in a second session of the agent, so it does not wait for the reply and the conversation never
+  // hears of it.
+  askAside(question: string) {
+    const { profile } = this.state;
+    let messageId: string | null | undefined;
+    const reader = this.openReader(profile, (update) => {
+      if (update.sessionUpdate !== "agent_message_chunk" || update.content.type !== "text" || !this.state.aside) return;
+      const { answer } = this.state.aside;
+      change({ answer: answer + (answer && update.messageId !== messageId ? "\n\n" : "") + update.content.text });
+      messageId = update.messageId;
+    });
+    // The user can close it at any time, and nothing of it may show up in the next one.
+    const change = (next: Partial<Aside>) => {
+      if (this.aside === reader) this.set({ aside: { ...this.state.aside!, ...next } });
+    };
+    this.aside = reader;
+    this.set({ aside: { author: profile.name, question, answer: "", isAnswering: true } });
+    this.answering = this.answerAside(question, reader).then(
+      () => change({ isAnswering: false }),
+      (error) => change({ isAnswering: false, isError: true, answer: errorText(error) }),
+    );
+  }
+
+  private async answerAside(question: string, reader: NonNullable<Chat["aside"]>) {
+    const { agent, sessionId, close } = await reader;
+    try {
+      if (this.aside !== reader) return;
+      // Also what the agent has written so far of a reply that is not done.
+      this.write();
+      const history = db.query<Message, [number]>("SELECT * FROM messages WHERE conversation_id = ? ORDER BY id").all(this.conversation.id);
+      const message = withHistory(history, `${ASKED_ASIDE}\n\n${question}`);
+      await agent.request(methods.agent.session.prompt, { sessionId, prompt: [{ type: "text", text: message }, ...imagesIn(message)] });
+    } finally {
+      // The answer does not wait for its end, but leaving Fes does.
+      const closing = close();
+      this.switching = this.switching.then(() => closing);
+    }
+  }
+
+  closeAside() {
+    void this.aside?.then(({ agent, sessionId }) => agent.notify(methods.agent.session.cancel, { sessionId })).catch(() => {});
+    this.aside = undefined;
+    this.set({ aside: undefined });
   }
 
   // Runs a command of the user, not of the agent. The agent has not seen it, so it is handed over
@@ -645,7 +709,8 @@ export class Chat {
     this.lastSwitch++;
     this.set({ queue: [] });
     this.stop();
-    await Promise.race([this.turn, Bun.sleep(3000)]);
+    this.closeAside();
+    await Promise.race([Promise.all([this.turn, this.answering]), Bun.sleep(3000)]);
     await this.switching;
     await this.connection?.close();
     this.save();

@@ -87,11 +87,13 @@ const api = Bun.serve({
     if (isWaitDue && isReply && JSON.stringify(body).includes("WAIT-A-BIT")) {
       isWaitDue = false;
       await Bun.sleep(3000);
+      // An agent that was stopped in the meantime is gone, and its request must not count as the newest.
+      if (request.signal.aborted) return new Response();
     }
     if (pathname.endsWith("/messages")) {
       // Title generation and similar side requests carry no tools.
       if (body.tools?.length) requests.push({ key, model: body.model, body: JSON.stringify(body.messages), tools: JSON.stringify(body.tools) });
-      const last = JSON.stringify(body.messages.findLast((message: { role: string }) => message.role === "user"));
+      const last = JSON.stringify(body.messages.findLast((message: { role: string }) => message.role === "user")).split("</conversation_history>").at(-1)!;
       const tool = last.includes("tool_result") ? undefined : Object.entries(CLAUDE_TOOLS).find(([word]) => last.includes(word))?.[1];
       const message = { id: `msg_${requests.length}`, type: "message", role: "assistant", model: body.model, usage: { input_tokens: 1, output_tokens: 1 } };
       if (last.includes("SLOW-REPLY")) return slowReply(message);
@@ -1106,6 +1108,51 @@ test("another agent answers a question without changing anything", async () => {
   await goBack(0, "Conversation only");
   await waitFor("Opening", true);
   expect(tui.captureCharFrame()).toMatch(/│ → \/ask claude CREATE-FILE please/);
+}, 60_000);
+
+test("a quick question is answered during the work and stays out of the conversation", async () => {
+  const { db } = await import("../src/db.ts");
+  const { tui, waitFor, type, ask, use } = await startFes();
+  await ask("the secret word is PINK-HARE");
+  await type("/btw");
+  await waitFor("Write the question after the command");
+
+  await type("SLOW-REPLY please");
+  await waitFor("The first ha");
+  await type("/btw QUICK-ONE which word?");
+  await waitFor("claude is answering…");
+  expect(await waitFor("enter or esc to close")).toMatch(/Working[^]*\/btw QUICK-ONE which word\?[^]*reply \d+/);
+  expect(requests.at(-1)!.body).toMatch(/PINK-HARE[^]*SLOW-REPLY[^]*QUICK-ONE/);
+  tui.mockInput.pressEnter();
+  await waitFor("QUICK-ONE", true);
+  await waitFor("The first half and the rest.");
+  await waitFor("Working", true);
+
+  // It cannot change anything, and closing it early leaves nothing behind.
+  await type("/btw CREATE-FILE now");
+  await waitFor("enter or esc to close");
+  expect(existsSync(join(cwd, "note.txt"))).toBe(false);
+  tui.mockInput.pressEscape();
+  await waitFor("CREATE-FILE", true);
+  isWaitDue = true;
+  await type("/btw WAIT-A-BIT");
+  await waitFor("claude is answering…");
+  tui.mockInput.pressEscape();
+  await waitFor("WAIT-A-BIT", true);
+  await ask("and now?");
+  expect(requests.at(-1)!.body).not.toMatch(/QUICK-ONE|CREATE-FILE|WAIT-A-BIT/);
+  expect(db.query("SELECT 1 FROM messages WHERE text LIKE '%QUICK-ONE%'").get()).toBeNull();
+
+  for (const name of ["codex", ...(hasOpenCode ? ["opencode"] : [])]) {
+    await use(name);
+    await type("/btw CODEX-WRITE please");
+    await waitFor(`${name} is answering…`);
+    expect(await waitFor("enter or esc to close")).toMatch(/CODEX-WRITE please[^]*reply \d+/);
+    expect(requests.at(-1)!.body).toContain("PINK-HARE");
+    expect(existsSync(join(cwd, "note.txt"))).toBe(false);
+    tui.mockInput.pressKey(" ");
+    await waitFor("CODEX-WRITE", true);
+  }
 }, 60_000);
 
 test("a question to another agent waits for the reply and can be stopped", async () => {
