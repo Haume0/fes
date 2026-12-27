@@ -9,7 +9,7 @@ import { List } from "./list.tsx";
 import { useTheme } from "./theme.tsx";
 import { Diff } from "./transcript.tsx";
 
-export function Permission({ request, answer }: Extract<AgentRequest, { kind: "permission" }>) {
+export function Permission({ request, task, answer }: Extract<AgentRequest, { kind: "permission" }>) {
   const { toolCall, options } = request;
   const { height } = useTerminalDimensions();
   const { color, syntaxStyle } = useTheme();
@@ -23,7 +23,7 @@ export function Permission({ request, answer }: Extract<AgentRequest, { kind: "p
   return (
     <box flexDirection="column" border borderColor={color.accent} paddingX={1} gap={1} flexShrink={0}>
       <text fg={color.text}>
-        <strong>Allow this?</strong>
+        <strong>{task ? `Allow this for ${task.author}?` : "Allow this?"}</strong>
       </text>
       {/* A long command or plan scrolls, so that nothing is approved unseen and the options stay on screen. */}
       <scrollbox ref={body} flexGrow={0} flexShrink={0} height={Math.min(bodyHeight, Math.max(3, height - options.length - 16))}>
@@ -52,7 +52,7 @@ export function Permission({ request, answer }: Extract<AgentRequest, { kind: "p
           if (Date.now() - openedAt > 500) answer({ outcome: { outcome: "selected", optionId: options[index]!.optionId } });
         }}
       />
-      <text fg={color.faint}>enter to choose · pgup/pgdn to scroll · esc to stop</text>
+      <text fg={color.faint}>enter to choose · pgup/pgdn to scroll · esc to stop{task && ` ${task.author}`}</text>
     </box>
   );
 }
@@ -100,7 +100,7 @@ function choicesOf(field: ElicitationPropertySchema): EnumOption[] {
 }
 
 // An agent's question arrives as a form. Its fields are asked one after the other.
-export function Question({ request, answer }: Extract<AgentRequest, { kind: "question" }>) {
+export function Question({ request, task, answer }: Extract<AgentRequest, { kind: "question" }>) {
   const { color } = useTheme();
   const fields = "requestedSchema" in request ? Object.entries((request.requestedSchema as { properties?: Record<string, ElicitationPropertySchema> }).properties ?? {}) : [];
   // A choice comes with a separate text field for an answer of one's own: question_0 and question_0_custom.
@@ -122,6 +122,7 @@ export function Question({ request, answer }: Extract<AgentRequest, { kind: "que
     return (
       <box flexDirection="column" border borderColor={color.accent} paddingX={1} gap={1} flexShrink={0}>
         <text fg={color.text}>
+          {task && `${task.author}: `}
           <strong>{request.message}</strong>
         </text>
         <List isNumbered items={[{ name: "Yes" }, { name: "No" }]} onPick={(index) => answer({ action: index === 0 ? "accept" : "decline" })} />
@@ -145,6 +146,7 @@ export function Question({ request, answer }: Extract<AgentRequest, { kind: "que
   return (
     <box flexDirection="column" border borderColor={color.accent} paddingX={1} gap={1} flexShrink={0}>
       <text fg={color.text}>
+        {task && `${task.author}: `}
         <strong>{description ?? request.message}</strong>
         {questions.length > 1 && (
           <span fg={color.faint}>

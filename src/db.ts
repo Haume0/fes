@@ -97,7 +97,7 @@ db.run(`CREATE TABLE IF NOT EXISTS images (
 
 export type Profile = { name: string; agent: "claude" | "codex" | "opencode" | "antigravity" };
 export type Conversation = { id: number; cwd: string; profile: string };
-export type Message = { id: number; author: string; kind: "text" | "tool" | "shell" | "undo" | "move"; text: string };
+export type Message = { id: number; author: string; kind: "text" | "tool" | "shell" | "undo" | "move" | "delegate"; text: string };
 export type AgentSession = { agent: Profile["agent"]; session_id: string; seen_message_id: number };
 export type Turn = { message_id: number; agent: Profile["agent"] | null; before: string | null; after: string | null; session_id: string | null; cursor: string | null; seen_message_id: number | null };
 // isPlan is false for a limit on one model or on extra usage, which only matters once it runs out.

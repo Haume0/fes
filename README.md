@@ -103,6 +103,18 @@ A different agent gets the original messages, not a summary. It sees which tools
 
 It answers in a second session that gets the messages of the conversation. It can read a file but not change one, and counts towards the same limit. Antigravity cannot do this yet.
 
+## Handing over a task
+
+`/delegate antigravity write the tests for the cart` lets your agent hand a task to another one, like a subagent from another company. Your agent writes down what the other one has to know, and you go on talking while it works in the background. When it is done, its work and its report appear in the conversation, and your agent checks them.
+
+- `/delegate antigravity` alone also asks for the model. You can name one yourself: `/delegate codex (GPT-5.5) write the tests`.
+- Plain words work too, such as "let codex do this". Your agent only does it when you ask, because it uses the limits of the other account.
+- The other agent has the permissions of its own settings. What it wants to ask shows up in Fes with its name.
+- `/tasks` shows what runs in the background and stops it. `esc` only stops the agent you talk to. Leaving Fes stops everything.
+- Going back takes back what the other agent changed too.
+
+A command that Claude Code leaves running in the background, such as a server, is in `/tasks` as well. When it ends, Claude Code goes on by itself.
+
 ## Reviewing changes
 
 Press `↓` to go through everything that is not committed, file by file, with the agent that changed it.
@@ -166,6 +178,8 @@ An extra account has its own login and shares the rest with the installed agent:
 | `/btw what does this do?` | ask a quick question that stays out of the conversation |
 | `/use codex` | go straight to an agent or account |
 | `/resume`, `/clear` | open an earlier conversation in this folder, start a new one; in the list, `ctrl+a` shows all projects (Fes asks before it changes the folder) and `ctrl+d` twice deletes one |
+| `/delegate codex fix the build` | hand a task to another agent, which works in the background |
+| `/tasks` | see or stop what runs in the background |
 | `/copy` | copy the last reply, or one of the code blocks in it |
 | `/config` | the settings of Fes: what a message does while an agent works, notifications, and the agent Fes starts with |
 | `/cd ../website` | move the conversation and the agent to another folder; changes from before cannot be taken back after that |

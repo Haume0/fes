@@ -36,6 +36,16 @@ let rejectEncryptedFor = "";
 let limitedKey = "";
 let isWaitDue = false;
 
+// Holds back a delegated agent until the test has looked at what goes on meanwhile.
+let delegateGate = Promise.withResolvers<void>();
+
+// The opened agent does what "/delegate" tells it.
+function delegateCall(body: unknown) {
+  const last = JSON.stringify(body).split("</conversation_history>").at(-1)!;
+  const [, agent, model, task] = last.match(/Hand this to (\S+) with the delegate tool of fes(?:, with the model (.+?))?\. Add what it has to know from our conversation: ([^"\\]+)/) ?? [];
+  return agent && { agent, task: `${task}\nThe rest of what it has to know.`, ...(model && { model }) };
+}
+
 const sse = (events: { type?: string; [field: string]: unknown }[], headers = {}) =>
   new Response(events.map((event) => `${event.type ? `event: ${event.type}\n` : ""}data: ${JSON.stringify(event)}\n\n`).join("") + "data: [DONE]\n\n", {
     headers: { "content-type": "text/event-stream", ...headers },
@@ -57,6 +67,8 @@ const slowReply = (message: object) => {
 
 const CLAUDE_TOOLS: Record<string, { name: string; input: unknown }> = {
   "CREATE-FILE": { name: "Write", input: { file_path: join(cwd, "note.txt"), content: "hi\n" } },
+  "RUN-IN-BACKGROUND": { name: "Bash", input: { command: "sleep 4", description: "sleeps", run_in_background: true } },
+  "LONG-IN-BACKGROUND": { name: "Bash", input: { command: "sleep 400", description: "sleeps long", run_in_background: true } },
   "ASK-ME": {
     name: "AskUserQuestion",
     input: { questions: [{ question: "Which color?", header: "Color", multiSelect: false, options: [{ label: "Red", description: "warm" }, { label: "Blue", description: "cold" }] }] },
@@ -90,11 +102,13 @@ const api = Bun.serve({
       // An agent that was stopped in the meantime is gone, and its request must not count as the newest.
       if (request.signal.aborted) return new Response();
     }
+    if (JSON.stringify(body).includes("Another coding agent hands you this task")) await delegateGate.promise;
     if (pathname.endsWith("/messages")) {
       // Title generation and similar side requests carry no tools.
       if (body.tools?.length) requests.push({ key, model: body.model, body: JSON.stringify(body.messages), tools: JSON.stringify(body.tools) });
       const last = JSON.stringify(body.messages.findLast((message: { role: string }) => message.role === "user")).split("</conversation_history>").at(-1)!;
-      const tool = last.includes("tool_result") ? undefined : Object.entries(CLAUDE_TOOLS).find(([word]) => last.includes(word))?.[1];
+      const delegated = delegateCall(body.messages.findLast((message: { role: string }) => message.role === "user"));
+      const tool = last.includes("tool_result") ? undefined : delegated ? { name: "mcp__fes__delegate", input: delegated } : Object.entries(CLAUDE_TOOLS).find(([word]) => last.includes(word))?.[1];
       const message = { id: `msg_${requests.length}`, type: "message", role: "assistant", model: body.model, usage: { input_tokens: 1, output_tokens: 1 } };
       if (last.includes("SLOW-REPLY")) return slowReply(message);
       const text = last.includes("CODE-REPLY") ? "Run this:\n\n```sh\nbun install\nbun test\n```\n\n1. Then:\n   ```py\n   if x:\n       y()\n   ```" : reply;
@@ -119,8 +133,10 @@ const api = Bun.serve({
       if (key === rejectEncryptedFor && !input.includes("<conversation_history>")) {
         return Response.json({ error: { code: "invalid_encrypted_content", message: "The encrypted content could not be verified." } }, { status: 400 });
       }
+      const delegated = !/"type":"(custom_tool|function)_call_output"/.test(JSON.stringify(body.input.at(-1))) && delegateCall(body.input.findLast((item: { role?: string }) => item.role === "user"));
       return sse([
         { type: "response.created", response: { id: "r1" } },
+        delegated ? { type: "response.output_item.done", item: { type: "custom_tool_call", id: "c1", call_id: `call_${requests.length}`, name: "exec", input: `text(await tools.mcp__fes__delegate(${JSON.stringify(delegated)}))` } } :
         input.includes("CODEX-WRITE") && !input.includes("function_call_output")
           ? { type: "response.output_item.done", item: { type: "function_call", id: "f1", call_id: "call_1", name: "exec_command", arguments: JSON.stringify({ cmd: "echo hi > note.txt" }) } }
           : { type: "response.output_item.done", item: { type: "message", role: "assistant", id: "m1", content: [{ type: "output_text", text: reply }] } },
@@ -138,6 +154,14 @@ const api = Bun.serve({
     if (pathname.endsWith("/chat/completions")) {
       if (body.tools?.length) requests.push({ key, model: body.model, body: JSON.stringify(body.messages), tools: JSON.stringify(body.tools) });
       const chunk = { id: "c1", object: "chat.completion.chunk" };
+      const delegated = body.messages.at(-1).role === "user" && delegateCall(body.messages.at(-1));
+      if (delegated && body.tools?.length) {
+        const call = { index: 0, id: `call_${requests.length}`, type: "function", function: { name: "execute", arguments: JSON.stringify({ code: `return await tools.fes.delegate(${JSON.stringify(delegated)})` }) } };
+        return sse([
+          { ...chunk, choices: [{ index: 0, delta: { role: "assistant", tool_calls: [call] } }] },
+          { ...chunk, choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } },
+        ]);
+      }
       return sse([
         { ...chunk, choices: [{ index: 0, delta: { role: "assistant", content: reply } }] },
         { ...chunk, choices: [{ index: 0, delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } },
@@ -147,7 +171,9 @@ const api = Bun.serve({
     if (pathname.endsWith(":streamGenerateContent")) {
       const geminiKey = request.headers.get("x-goog-api-key") ?? "";
       if (body.tools?.length) requests.push({ key: geminiKey, model: pathname, body: JSON.stringify(body.contents), tools: JSON.stringify(body.tools) });
-      const candidates = [{ index: 0, content: { role: "model", parts: [{ text: reply }] }, finishReason: "STOP" }];
+      const delegated = !JSON.stringify(body.contents.at(-1)).includes("functionResponse") && delegateCall(body.contents.at(-1));
+      const part = delegated ? { functionCall: { name: "call_mcp_tool", args: { ServerName: "fes", ToolName: "delegate", Arguments: delegated } } } : { text: reply };
+      const candidates = [{ index: 0, content: { role: "model", parts: [part] }, finishReason: "STOP" }];
       const usageMetadata = { promptTokenCount: 1, candidatesTokenCount: 1, totalTokenCount: 2 };
       // Not with sse(): the CLI takes its closing [DONE] for a broken reply and asks again.
       return new Response(`data: ${JSON.stringify({ candidates, usageMetadata })}\n\n`, { headers: { "content-type": "text/event-stream" } });
@@ -164,6 +190,7 @@ async function startFes(options: { continue?: boolean; profile?: string } = {}) 
   const { Chat } = await import("../src/chat.ts");
   const { App } = await import("../src/tui/app.tsx");
   const { ThemeProvider } = await import("../src/tui/theme.tsx");
+  delegateGate = Promise.withResolvers<void>();
   const conversation = options.continue ? listRecentConversations(cwd)[0]! : createConversation(cwd, options.profile ?? "claude");
   isWaitDue = true;
   let closing: Promise<void> | undefined;
@@ -1318,4 +1345,136 @@ async function moves(agent: string) {
   expect(existsSync(join(target, "made-before.txt"))).toBe(false);
   expect(existsSync(join(target, "made-after.txt"))).toBe(true);
   expect(tui.captureCharFrame()).toContain("remember PAPAYA");
+}
+
+// The reply can be faster than a look at the screen, so this waits for the request.
+async function reportRead(waitFor: (text: string) => Promise<string>) {
+  while (!requests.at(-1)!.body.includes("Report of a delegated task")) await Bun.sleep(50);
+  await waitFor(`reply ${requests.length}`);
+}
+
+test("a task goes to another agent and the user goes on meanwhile", async () => {
+  await $`git init -q ${cwd}`.quiet();
+  const { db } = await import("../src/db.ts");
+  const { tui, waitFor, type, ask, goBack } = await startFes();
+  await ask("the secret word is GRAY-HERON");
+  await type("/delegate codex CODEX-WRITE a note");
+  await waitFor("codex in the background");
+  await waitFor("Working", true);
+  let frame = await ask("and what is two plus two?");
+  expect(frame).toMatch(/codex in the background \d+s +CODEX-WRITE a note +\/tasks/);
+  await type("/undo");
+  await waitFor("Stop the delegated tasks");
+
+  delegateGate.resolve();
+  await waitFor("codex is done: CODEX-WRITE a note");
+  await reportRead(waitFor);
+  frame = await waitFor("Working", true);
+  expect(frame).toMatch(/codex in the background: CODEX-WRITE a note[^]*⬢ codex[^]*echo hi > note.txt[^]*reply \d+[^]*codex is done: CODEX-WRITE a note[^]*⬢ claude[^]*reply \d+/);
+  expect(frame).not.toMatch(/in the background \d+s/);
+  expect(existsSync(join(cwd, "note.txt"))).toBe(true);
+  expect(requests.find(({ key, body }) => key === "key-codex" && body.includes("The rest of what it has to know"))).toBeDefined();
+  expect(requests.at(-1)!.key).toBe("key-claude");
+  expect(requests.at(-1)!.body).toMatch(/GRAY-HERON[^]*echo hi > note.txt[^]*Report of a delegated task: codex is done/);
+
+  // What it changed goes back with the message that asked for it.
+  await goBack(1, "Conversation and code");
+  await waitFor("codex is done", true);
+  await waitFor("Opening", true);
+  expect(existsSync(join(cwd, "note.txt"))).toBe(false);
+  expect(db.query("SELECT 1 FROM messages WHERE kind = 'delegate'").get()).toBeNull();
+}, 60_000);
+
+test("a delegated task asks for itself, runs on the chosen model and can be stopped", async () => {
+  const { tui, waitFor, type, ask } = await startFes();
+  delegateGate.resolve();
+  await type("/delegate claude-2 CREATE-FILE please");
+  let frame = await waitFor("Allow this for claude-2?");
+  expect(frame).toContain("esc to stop claude-2");
+  await waitFor("Working", true);
+  // Esc is for the one who asks and not for the opened agent.
+  tui.mockInput.pressEscape();
+  await waitFor("The user stopped claude-2: CREATE-FILE please");
+  expect(existsSync(join(cwd, "note.txt"))).toBe(false);
+  // After a stop the user has the word, and the agent hears of it with the next message.
+  expect(tui.captureCharFrame()).not.toContain("Working");
+  await ask("go on");
+  expect(requests.at(-1)!.body).toContain("The user stopped claude-2");
+
+  // The rest is asked for: the agent, and the model once it has told which it has.
+  await type("/delegate look around");
+  await waitFor("type to filter");
+  await tui.mockInput.typeText("claude-2");
+  await waitFor("→ ⬢ claude-2");
+  tui.mockInput.pressEnter();
+  await waitFor("Its own choice");
+  delegateGate = Promise.withResolvers<void>();
+  await tui.mockInput.typeText("haiku");
+  await waitFor("Its own choice", true);
+  tui.mockInput.pressEnter();
+  frame = await waitFor("claude-2 in the background");
+  expect(frame).toMatch(/→ \/delegate claude-2 \(Haiku[^)]*\) look around/);
+  await waitFor("Working", true);
+  await type("/tasks");
+  await waitFor("enter to stop");
+  delegateGate.resolve();
+  await waitFor("claude-2 is done: look around");
+  await reportRead(waitFor);
+  await waitFor("Working", true);
+  expect(requests.findLast(({ key }) => key === "key-claude-2")!.model).toContain("haiku");
+  tui.mockInput.pressEscape();
+  await waitFor("Nothing to choose here", true);
+
+  // A name that does not exist is answered with those that do, so that the agent can tell the user.
+  await type("/delegate claude-2 (nonsense) look around");
+  await waitFor(`reply ${requests.length + 2}`);
+  expect(requests.at(-1)!.body).toMatch(/claude-2 has no model \\+"nonsense\\+". Its models: [^"]*Haiku/);
+}, 60_000);
+
+test("claude goes on by itself when a command in the background is done", async () => {
+  const { waitFor, type, ask } = await startFes();
+  await type("RUN-IN-BACKGROUND please");
+  await waitFor("claude in the background");
+  await waitFor("Working", true);
+  await ask("meanwhile, hello");
+  await waitFor('Background command "sleeps" completed');
+  await waitFor("in the background", true);
+  await waitFor(`reply ${requests.length}`);
+  await waitFor("Working", true);
+  expect(requests.at(-1)!.body).toContain("<task-notification>");
+
+  await type("LONG-IN-BACKGROUND please");
+  await waitFor("claude in the background");
+  await waitFor("Working", true);
+  await type("/tasks");
+  await waitFor("→ claude · sleeps long");
+  await type("");
+  await waitFor("in the background", true);
+}, 60_000);
+
+test("codex hands a task to claude", () => delegates("codex", "claude"), 60_000);
+test.skipIf(!hasOpenCode)("opencode hands a task to claude", () => delegates("opencode", "claude"), 60_000);
+test.skipIf(!installedAgy || isWindows)("antigravity hands a task to codex", () => delegates("antigravity", "codex"), 60_000);
+test.skipIf(!installedAgy || isWindows)("claude hands a task to antigravity", () => delegates("claude", "antigravity"), 60_000);
+
+async function delegates(from: string, to: string) {
+  const cache = join(homes.antigravity, ".gemini/antigravity-cli/cache");
+  mkdirSync(cache, { recursive: true });
+  writeFileSync(join(cache, "acp-auth-state.json"), JSON.stringify({ methodId: "gemini-api-key" }));
+  const { waitFor, type, use } = await startFes();
+  if (from !== "claude") await use(from);
+  await type(`/delegate ${to} look at the hats`);
+  await waitFor(`${to} in the background`);
+  await waitFor("Working", true);
+  const { key, body } = requests.at(-1)!;
+  expect(key).toBe(`key-${from}`);
+  expect(body).toContain(`${to} works on it now`);
+  // Whoever is open when it is done gets the report.
+  if (from === "codex") await use((from = "claude-2"));
+  delegateGate.resolve();
+  await waitFor(`${to} is done: look at the hats`);
+  await reportRead(waitFor);
+  await waitFor("Working", true);
+  expect(requests.at(-1)!.key).toBe(`key-${from}`);
+  expect(requests.at(-1)!.body).toContain("Report of a delegated task");
 }

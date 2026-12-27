@@ -1,6 +1,7 @@
 import { methods } from "@agentclientprotocol/sdk/unstable";
 import type {
   AvailableCommand,
+  ContentChunk,
   CreateElicitationRequest,
   CreateElicitationResponse,
   NewSessionRequest,
@@ -15,9 +16,12 @@ import type {
   SystemPrompt,
   UsageUpdate,
 } from "@agentclientprotocol/sdk/unstable";
+import type { BackgroundTask } from "./agents.ts";
 import { connectAgent, killTree, loginCommand, READ_ONLY_MODES, sharedMcpServers } from "./agents.ts";
 import { db, listLimits, listProfiles, saveLimits } from "./db.ts";
 import type { AgentSession, Conversation, Limits, Message, Profile, Turn } from "./db.ts";
+import { serveDelegateTool } from "./delegate.ts";
+import type { DelegateArguments } from "./delegate.ts";
 import { withHistory } from "./handoff.ts";
 import { imagesIn } from "./images.ts";
 import { readSettings } from "./settings.ts";
@@ -30,8 +34,8 @@ export type Part = {
   // A notice is Fes talking to the user. It is shown but is not part of the conversation.
   // The text of a shell part is the command on the first line and then its output.
   // An undo is the user taking back changes of the agents, who have to know about it. So do they when the user moves the
-  // conversation to another folder.
-  kind: "text" | "tool" | "shell" | "undo" | "move" | "notice" | "error";
+  // conversation to another folder, and when a delegated task ends.
+  kind: "text" | "tool" | "shell" | "undo" | "move" | "delegate" | "notice" | "error";
   text: string;
   toolCallId?: string;
   messageId?: string;
@@ -45,9 +49,14 @@ export type Part = {
 // A question of /btw and its answer, which are only shown and never become part of the conversation.
 export type Aside = { author: string; question: string; answer: string; isAnswering: boolean; isError?: boolean };
 
+// What goes on in the background: a task delegated to another agent, or a command that the agent left running.
+export type Task = { id: string; author: string; name: string; startedAt: number; activity?: string; isDelegated: boolean };
+type AskingTask = Pick<Task, "id" | "author">;
+
+// The task is set when a delegated agent asks, and not the opened one.
 export type AgentRequest =
-  | { id: number; kind: "permission"; request: RequestPermissionRequest; answer: (response: RequestPermissionResponse) => void }
-  | { id: number; kind: "question"; request: CreateElicitationRequest; answer: (response: CreateElicitationResponse) => void }
+  | { id: number; kind: "permission"; task?: AskingTask; request: RequestPermissionRequest; answer: (response: RequestPermissionResponse) => void }
+  | { id: number; kind: "question"; task?: AskingTask; request: CreateElicitationRequest; answer: (response: CreateElicitationResponse) => void }
   | { id: number; kind: "limit"; profile: Profile; resetsAt?: string; answer: (next: Profile | undefined) => void };
 
 export type ChatState = {
@@ -70,6 +79,7 @@ export type ChatState = {
   // By profile name.
   limits: Record<string, Limits>;
   aside: Aside | undefined;
+  tasks: Task[];
 };
 
 // The adapters start the agents through their SDK, and Claude then tells the user it runs non-interactively.
@@ -103,9 +113,16 @@ const LOGGED_OUT = /authentication required|not logged in|please run \/login/i;
 const ASKED = "The user asks you for a second opinion while another agent does the work. You can read the project but not change it, so only answer the question, without a plan and without editing anything.";
 const ASKED_ASIDE = "The user has a quick question on the side, while you go on with the work in another session. Answer it briefly from the conversation, and only read a file when the answer is not in it. Do not edit anything and do not go on with the work.";
 
+const DELEGATED = "Another coding agent hands you this task. It works in the same project at the same time, so change only what the task needs, and leave nothing running in the background. Do it on your own and end with a short report: what you did, how you checked it and what is open.";
+// "/delegate codex write the tests" or "/delegate codex (GPT-5.5) write the tests"
+export const DELEGATE = /^\/delegate\s+(\S+)\s+(?:\(([^)]+)\)\s+)?([\s\S]+)$/;
+
 // "/ask codex is this right?"
 const ASK = /^\/ask\s+(\S+)\s+([\s\S]+)$/;
 const isForAnother = (text: string) => text.startsWith("!") || ASK.test(text);
+
+type Agent = Awaited<ReturnType<typeof connectAgent>>["agent"];
+const REPORTED = "Report of a delegated task:";
 
 export class Chat {
   state: ChatState;
@@ -133,6 +150,16 @@ export class Chat {
   private stopped = false;
   private isClosing = false;
   private lastRequestId = 0;
+  private lastTaskId = 0;
+  private delegateTool = serveDelegateTool((args) => this.delegate(args));
+  // The user asked for it in this turn with /delegate, so the tool needs no permission.
+  private mayDelegate = false;
+  // By the id of the task.
+  private delegated = new Map<string, { stop: () => void; ended: Promise<void> }>();
+  private finished: { parts: Part[]; result: string; before?: string; after?: string; isStopped: boolean }[] = [];
+  // The turn that Claude Code started by itself, and what ends it.
+  private ownTurn: { id: string; reason: string } | undefined;
+  private endOwnTurn: (() => void) | undefined;
 
   constructor(readonly conversation: Conversation) {
     const profile = listProfiles().find(({ name }) => name === conversation.profile) ?? listProfiles()[0]!;
@@ -155,6 +182,7 @@ export class Chat {
       usage: undefined,
       limits: listLimits(),
       aside: undefined,
+      tasks: [],
     };
     this.savedParts = this.state.parts.length;
     this.start(this.state.profile);
@@ -180,7 +208,8 @@ export class Chat {
   }
 
   private start(profile: Profile) {
-    this.set({ opened: profile, connection: "opening", plan: [], options: [], commands: [], usage: undefined });
+    // What the old agent runs in the background ends with it. The delegated tasks go on.
+    this.set({ opened: profile, connection: "opening", plan: [], options: [], commands: [], usage: undefined, tasks: this.state.tasks.filter(({ isDelegated }) => isDelegated) });
     const thisSwitch = ++this.lastSwitch;
     this.switching = this.switching.then(async () => {
       if (this.lastSwitch !== thisSwitch) return;
@@ -204,15 +233,25 @@ export class Chat {
     const connection = await connectAgent(profile, {
       onUpdate: (update) => this.receive(update),
       onLimits: (pools) => this.receiveLimits(profile, pools),
-      onPermission: (request) =>
-        new Promise((answer) => this.ask({ id: ++this.lastRequestId, kind: "permission", request, answer })),
+      onPermission: (request) => {
+        const { title, name, rawInput } = request.toolCall;
+        const isDelegate = title === "fes: delegate" || (name === "call_mcp_tool" && (rawInput as { ServerName?: string }).ServerName === "fes");
+        const allow = request.options.find(({ kind }) => kind === "allow_once");
+        if (this.mayDelegate && isDelegate && allow) return Promise.resolve({ outcome: { outcome: "selected", optionId: allow.optionId } });
+        return new Promise((answer) => this.ask({ id: ++this.lastRequestId, kind: "permission", request, answer }));
+      },
       onQuestion: (request) => new Promise((answer) => this.ask({ id: ++this.lastRequestId, kind: "question", request, answer })),
+      onBackgroundTask: (task) => this.receiveTask(task),
     });
     this.connection = connection;
+    this.ownTurn = undefined;
+    // Without this a turn of its own that the agent dies in would never end.
+    void connection.exited.then(() => this.connection === connection && this.endOwnTurn?.());
 
     const setup: NewSessionRequest = {
       cwd: this.conversation.cwd,
-      mcpServers: await sharedMcpServers(profile, this.conversation.cwd),
+      mcpServers: [...(await sharedMcpServers(profile, this.conversation.cwd)), { type: "http", name: "fes", url: this.delegateTool.url, headers: [] }],
+      _meta: { claudeCode: { options: { promptSuggestions: false } } },
       systemPrompt: connection.capabilities?.sessionCapabilities?.systemPrompt ? RUNNING_IN_FES : undefined,
     };
     const stored = this.storedSession(profile);
@@ -240,13 +279,9 @@ export class Chat {
     return connection;
   }
 
-  // Codex can start in "Read-only", as it does on Windows without its sandbox. That mode promises to ask before an edit,
-  // but the adapter starts sessions with an automatic reviewer that approves instead of the user, until a mode is set.
   private async startWithOptions(profile: Profile, options: SessionConfigOption[]) {
     this.set({ options });
-    const mode = options.find(({ category }) => category === "mode");
-    if (profile.agent !== "codex" || mode?.currentValue !== "read-only") return;
-    await this.connection!.agent.request(methods.agent.session.setConfigOption, { sessionId: this.sessionId, configId: mode.id, value: "read-only" });
+    await askBeforeEdits(this.connection!.agent, this.sessionId, profile, options);
   }
 
   send(text: string) {
@@ -261,9 +296,16 @@ export class Chat {
     else this.sendQueued();
   }
 
-  private sendQueued() {
+  private sendQueued(): void {
     const { profile, opened, connection, turnStartedAt, queue } = this.state;
-    if (turnStartedAt || !queue[0]) return;
+    if (turnStartedAt) return;
+    if (this.ownTurn) {
+      this.turn = this.runOwnTurn(this.ownTurn.reason).then(() => this.sendQueued());
+      return;
+    }
+    // What was delegated comes first, because the user may be talking about it.
+    if (this.finished.length > 0 && opened.name === profile.name && connection !== "opening") return this.takeReports();
+    if (!queue[0]) return;
     if (isForAnother(queue[0])) {
       this.set({ queue: queue.slice(1) });
       this.turn = (queue[0].startsWith("!") ? this.runShell(queue[0].slice(1).trim()) : this.askAnother(queue[0])).then(() => this.sendQueued());
@@ -274,7 +316,10 @@ export class Chat {
     const nextOther = queue.findIndex(isForAnother);
     const count = nextOther === -1 ? queue.length : nextOther;
     this.set({ queue: queue.slice(count) });
-    this.turn = this.runTurn(queue.slice(0, count).join("\n\n")).then(() => this.sendQueued());
+    const messages = queue.slice(0, count);
+    this.mayDelegate = messages.some((text) => DELEGATE.test(text));
+    const prompt = messages.map((text) => text.replace(DELEGATE, (_, name, model, task) => `Hand this to ${name} with the delegate tool of fes${model ? `, with the model ${model}` : ""}. Add what it has to know from our conversation: ${task}`));
+    this.turn = this.runTurn({ author: "user", kind: "text", text: messages.join("\n\n") }, prompt.join("\n\n")).then(() => this.sendQueued());
   }
 
   // Gives the agent a message in the middle of its reply. It takes it in after what it is doing now.
@@ -348,6 +393,161 @@ export class Chat {
     this.save();
   }
 
+  // An agent only tells its models once it is open.
+  async modelsOf(profile: Profile) {
+    if (profile.name === this.state.opened.name && this.state.connection === "open") return modelsIn(this.state.options);
+    const { agent, close } = await connectAgent(profile, {
+      onUpdate: () => {},
+      onLimits: (pools) => this.receiveLimits(profile, pools),
+      onPermission: async () => ({ outcome: { outcome: "cancelled" } }),
+      onQuestion: async () => ({ action: "cancel" }),
+    });
+    try {
+      return modelsIn((await agent.request(methods.agent.session.new, { cwd: this.conversation.cwd, mcpServers: [] })).configOptions ?? []);
+    } finally {
+      void close();
+    }
+  }
+
+  // The opened agent hands a task to another one. The answer is for the agent, and comes as soon as the other one works.
+  private async delegate({ agent: name, task, model }: DelegateArguments) {
+    const profile = listProfiles().find((other) => other.name === name);
+    if (!profile || !task) return `Not started. Name a task and one of these agents: ${listProfiles().map(({ name }) => name).join(", ")}`;
+    const { cwd, id: conversationId } = this.conversation;
+    const id = `delegated-${++this.lastTaskId}`;
+    const requests = new Set<AgentRequest>();
+    let parts: Part[] = [];
+    let connection: Awaited<ReturnType<typeof connectAgent>> | undefined;
+    try {
+      connection = await connectAgent(profile, {
+        onUpdate: (update) => {
+          if (update.sessionUpdate === "agent_message_chunk") parts = withText(parts, update, name);
+          else if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") parts = withTool(parts, update, name);
+          else return;
+          const activity = parts.findLast(({ kind }) => kind === "tool")?.text;
+          this.set({ tasks: this.state.tasks.map((other) => (other.id === id ? { ...other, activity } : other)) });
+        },
+        onLimits: (pools) => this.receiveLimits(profile, pools),
+        onPermission: (request) => new Promise((answer) => requests.add(this.ask({ id: ++this.lastRequestId, kind: "permission", task: { id, author: name }, request, answer }))),
+        onQuestion: (request) => new Promise((answer) => requests.add(this.ask({ id: ++this.lastRequestId, kind: "question", task: { id, author: name }, request, answer }))),
+      });
+      const { agent } = connection;
+      const { sessionId, configOptions } = await agent.request(methods.agent.session.new, {
+        cwd,
+        mcpServers: await sharedMcpServers(profile, cwd),
+        _meta: { claudeCode: { options: { promptSuggestions: false } } },
+      });
+      await askBeforeEdits(agent, sessionId, profile, configOptions ?? []);
+      if (model) {
+        const models = modelsIn(configOptions ?? []);
+        const plain = (text: string) => text.toLowerCase().replace(/[^a-z0-9.]/g, "");
+        const match = models.find(({ name, value }) => [name, value].some((text) => plain(text) === plain(model))) ?? models.find(({ name, value }) => plain(`${name} ${value}`).includes(plain(model)));
+        if (!match) throw new Error(`${name} has no model "${model}". Its models: ${models.map(({ name }) => name).join(", ") || "it does not offer a choice"}`);
+        await agent.request(methods.agent.session.setConfigOption, { sessionId, configId: configOptions!.find(({ category }) => category === "model")!.id, value: match.value });
+      }
+      const before = await takeSnapshot(cwd, conversationId);
+      if (this.isClosing || this.stopped) throw new Error("The user stopped it.");
+
+      let isStopped = false;
+      const { close } = connection;
+      const end = async (result: string) => {
+        this.delegated.delete(id);
+        for (const request of requests) this.set({ requests: this.state.requests.filter((other) => other !== request) });
+        await close();
+        const after = before && (await takeSnapshot(cwd, conversationId));
+        this.finished.push({ parts: [start, ...parts.map((part): Part => (part.status === "running" ? { ...part, status: "failed" } : part))], result, before, after, isStopped });
+        this.set({ tasks: this.state.tasks.filter((other) => other.id !== id) });
+        this.sendQueued();
+      };
+      const title = task.split("\n")[0]!;
+      // Both can be the same agent with different models, so its name alone does not tell who did what.
+      const start: Part = { author: "fes", kind: "delegate", text: `${name} in the background: ${title}` };
+      const stop = () => {
+        isStopped = true;
+        void agent.notify(methods.agent.session.cancel, { sessionId });
+        for (const request of requests) cancel(request);
+      };
+      this.set({ tasks: [...this.state.tasks, { id, author: name, name: title, startedAt: Date.now(), isDelegated: true }] });
+      const ended = agent.request(methods.agent.session.prompt, { sessionId, prompt: [{ type: "text", text: `${DELEGATED}\n\n${task}` }] }).then(
+        () => end(isStopped ? `The user stopped ${name}: ${title}` : `${name} is done: ${title}`),
+        (error) => end(`${name} failed: ${errorText(error)}`),
+      );
+      this.delegated.set(id, { stop, ended });
+      return `${name} works on it now, in the background. Its report comes as a message when it is done. Tell the user in one sentence and end your turn, or go on with something else that does not touch its files.`;
+    } catch (error) {
+      await connection?.close();
+      return `Not started. ${errorText(error)}`;
+    }
+  }
+
+  // Shows what the delegated agents did, and lets the opened one go on with it.
+  private takeReports(): void {
+    const reports = this.finished;
+    this.finished = [];
+    this.save();
+    this.agentIsUpToDate = false;
+    for (const { parts, before, after } of reports) {
+      this.set({ parts: [...this.state.parts, ...parts] });
+      this.save();
+      db.query("INSERT INTO turns (message_id, before, after) VALUES (?, ?, ?)").run(parts[0]!.saved!.id, before ?? null, after ?? null);
+    }
+    const message: Part = { author: "fes", kind: "delegate", text: reports.map(({ result }) => result).join("\n") };
+    // After a stop the user decides what comes next.
+    if (this.isClosing || this.state.connection !== "open" || reports.every(({ isStopped }) => isStopped)) {
+      this.addPart(message);
+      this.save();
+      return this.sendQueued();
+    }
+    this.mayDelegate = false;
+    this.turn = this.runTurn(message, `${REPORTED} ${message.text}\nCheck the result, and tell the user briefly what came out of it.`).then(() => this.sendQueued());
+  }
+
+  stopTask(id: string) {
+    const delegated = this.delegated.get(id);
+    if (delegated) return delegated.stop();
+    void this.connection?.agent.request("_session/async_task/stop", { sessionId: this.sessionId, asyncTaskId: id }).catch((error) => this.showError(error));
+  }
+
+  private receiveTask({ sessionUpdate, asyncTaskId: id, name, description, taskType, state }: BackgroundTask) {
+    if (taskType === "turn") {
+      this.ownTurn = { id, reason: description ?? "" };
+      this.sendQueued();
+    } else if (sessionUpdate === "async_task_spawned") {
+      this.set({ tasks: [...this.state.tasks.filter((task) => task.id !== id), { id, author: this.state.opened.name, name: name ?? "Command", startedAt: Date.now(), isDelegated: false }] });
+    } else if (state && state !== "running") {
+      if (id === this.ownTurn?.id) {
+        this.ownTurn = undefined;
+        this.endOwnTurn?.();
+      }
+      this.set({ tasks: this.state.tasks.filter((task) => task.id !== id) });
+    }
+  }
+
+  // Claude Code goes on by itself when something is done that it left in the background.
+  private async runOwnTurn(reason: string) {
+    const { profile } = this.state;
+    const ended = new Promise<void>((resolve) => (this.endOwnTurn = resolve));
+    this.save();
+    this.stopped = false;
+    this.cursor = undefined;
+    this.mayDelegate = false;
+    const start = this.state.parts.length;
+    this.set({ plan: [], asked: undefined, turnStartedAt: Date.now() });
+    if (reason) this.notice(reason);
+    const saving = this.keepSaving();
+    const before = await takeSnapshot(this.conversation.cwd, this.conversation.id);
+    await ended;
+    this.endOwnTurn = undefined;
+    this.ownTurn = undefined;
+    if (this.stopped) this.notice("Stopped");
+    const after = before && (await takeSnapshot(this.conversation.cwd, this.conversation.id));
+    clearInterval(saving);
+    this.set({ turnStartedAt: undefined, parts: this.state.parts.map((part) => (part.status === "running" ? { ...part, status: "failed" } : part)) });
+    const lastId = this.save();
+    const first = this.state.parts.slice(start).find(({ saved }) => saved);
+    if (first) db.query("INSERT INTO turns (message_id, agent, before, after, session_id, cursor, seen_message_id) VALUES (?, ?, ?, ?, ?, ?, ?)").run(first.saved!.id, profile.agent, before ?? null, after ?? null, this.sessionId, (this.agentIsUpToDate && this.cursor) || null, lastId);
+  }
+
   // Opens another session, next to the one of the conversation, that can read the project but not change it.
   private async openReader(profile: Profile, onUpdate: (update: SessionUpdate) => void) {
     const connection = await connectAgent(
@@ -370,7 +570,7 @@ export class Chat {
         mcpServers: [],
         systemPrompt: capabilities?.sessionCapabilities?.systemPrompt ? RUNNING_IN_FES : undefined,
         // In its plan mode Claude Code hands in the answer as a plan to approve, which would be declined.
-        _meta: { claudeCode: { options: { disallowedTools: ["ExitPlanMode"] } } },
+        _meta: { claudeCode: { options: { disallowedTools: ["ExitPlanMode"], promptSuggestions: false } } },
       });
       const mode = configOptions?.find(({ category }) => category === "mode");
       const value = READ_ONLY_MODES[profile.agent]!;
@@ -486,12 +686,12 @@ export class Chat {
     this.save();
   }
 
-  private async runTurn(text: string) {
+  private async runTurn(message: Part, text = message.text) {
     const { profile } = this.state;
     this.save();
     this.stopped = false;
     this.agentIsUpToDate = false;
-    this.set({ plan: [], asked: undefined, turnStartedAt: Date.now(), parts: [...this.state.parts, { author: "user", kind: "text", text }] });
+    this.set({ plan: [], asked: undefined, turnStartedAt: Date.now(), parts: [...this.state.parts, message] });
     const promptId = this.save();
     const saving = this.keepSaving();
     this.cursor = undefined;
@@ -559,7 +759,7 @@ export class Chat {
       .all(this.conversation.id, seen, promptId);
     // Agents only recognize a command at the very start of a message, so the history waits for the next one.
     const handsOver = unseen.length > 0 && !/^\/\S+(\s|$)/.test(text);
-    if (handsOver && unseen.some(({ kind }) => kind === "text" || kind === "tool")) this.notice(`${profile.name} caught up on the conversation`);
+    if (handsOver && !text.startsWith(REPORTED) && unseen.some(({ kind }) => kind === "text" || kind === "tool")) this.notice(`${profile.name} caught up on the conversation`);
     const message = handsOver ? withHistory(unseen, text) : text;
     const images = imagesIn(message);
     if (images.length > 0 && !this.connection!.capabilities?.promptCapabilities?.image) this.notice(`${profile.name} cannot see images.`);
@@ -586,9 +786,11 @@ export class Chat {
     // While it still opens, it stops by itself before it gets the question.
     if (this.state.asked) return void this.asking?.agent.notify(methods.agent.session.cancel, { sessionId: this.asking.sessionId });
     void this.connection?.agent.notify(methods.agent.session.cancel, { sessionId: this.sessionId });
+    // This also stops a turn that the agent started by itself.
+    this.endOwnTurn?.();
     for (const request of this.state.requests) {
-      if (request.kind === "permission") request.answer({ outcome: { outcome: "cancelled" } });
-      else if (request.kind === "question") request.answer({ action: "cancel" });
+      // A delegated task goes on, so its question stays.
+      if (!("task" in request && request.task)) cancel(request);
     }
   }
 
@@ -710,9 +912,13 @@ export class Chat {
     this.set({ queue: [] });
     this.stop();
     this.closeAside();
-    await Promise.race([Promise.all([this.turn, this.answering]), Bun.sleep(3000)]);
+    const delegated = [...this.delegated.values()];
+    for (const { stop } of delegated) stop();
+    await Promise.race([Promise.all([this.turn, this.answering, ...delegated.map(({ ended }) => ended)]), Bun.sleep(3000)]);
     await this.switching;
     await this.connection?.close();
+    this.delegateTool.stop();
+    if (this.finished.length > 0) this.takeReports();
     this.save();
   }
 
@@ -723,6 +929,7 @@ export class Chat {
     };
     const pending = { ...request, answer } as AgentRequest;
     this.set({ requests: [...this.state.requests, pending] });
+    return pending;
   }
 
   private receiveLimits(profile: Profile, pools: QuotaPool[]) {
@@ -744,26 +951,11 @@ export class Chat {
 
   private receive(update: SessionUpdate, author = this.state.opened.name) {
     switch (update.sessionUpdate) {
-      case "agent_message_chunk": {
-        if (update.content.type !== "text") return;
-        // A notice of Fes can appear in the middle of a reply and must not split it. The same goes for a message of
-        // the user that steers the agent, which first finishes its sentence.
-        const { parts } = this.state;
-        const messageId = update.messageId ?? undefined;
-        const before = parts.findLastIndex(({ author, kind }) => kind !== "notice" && author !== "user");
-        const index = messageId && parts[before]?.messageId === messageId ? before : parts.findLastIndex(({ kind }) => kind !== "notice");
-        const last = parts[index];
-        // A saved part is a finished reply; output that arrives after the turn starts a new one.
-        if (last?.kind === "text" && last.author === author && last.messageId === messageId && index >= this.savedParts) {
-          this.set({ parts: parts.with(index, { ...last, text: last.text + update.content.text }) });
-        } else if (update.content.text.trim()) {
-          this.addPart({ author, kind: "text", text: update.content.text, messageId });
-        }
-        return;
-      }
+      case "agent_message_chunk":
+        return this.set({ parts: withText(this.state.parts, update, author, this.savedParts) });
       case "tool_call":
       case "tool_call_update":
-        return this.receiveTool(update, author);
+        return this.set({ parts: withTool(this.state.parts, update, author) });
       case "plan":
         return this.set({ plan: update.entries });
       case "config_option_update":
@@ -777,36 +969,6 @@ export class Chat {
         if (update.cursorId.startsWith("after:")) this.cursor = update.cursorId;
         return;
     }
-  }
-
-  private receiveTool(update: ToolCall | ToolCallUpdate, author: string) {
-    const { parts } = this.state;
-    const known = parts.findLast((part) => part.toolCallId === update.toolCallId);
-    // An update carries only what changed since the last one.
-    const part: Part = {
-      author,
-      kind: "tool",
-      toolCallId: update.toolCallId,
-      text: update.title ?? known?.text ?? "Tool",
-      status:
-        update.status === "completed" ? "done" : update.status === "failed" ? "failed" : update.status ? "running" : (known?.status ?? "running"),
-      changes: known?.changes,
-      output: known?.output,
-      saved: known?.saved,
-    };
-    if (update.content) {
-      const changes = update.content.flatMap((item) =>
-        item.type === "diff" ? [{ path: item.path, oldText: item.oldText ?? "", newText: item.newText }] : [],
-      );
-      const output = update.content
-        .flatMap((item) => (item.type === "content" && item.content.type === "text" ? [item.content.text] : []))
-        .join("\n");
-      if (changes.length > 0) part.changes = changes;
-      if (output) part.output = output;
-    }
-
-    if (known) this.set({ parts: parts.map((other) => (other === known ? part : other)) });
-    else this.addPart(part);
   }
 
   private addPart(part: Part) {
@@ -896,6 +1058,65 @@ export class Chat {
     return lastId;
   }
 }
+
+// Adds the next piece of a reply. A saved part is a finished reply; output that arrives after the turn starts a new one.
+function withText(parts: Part[], { content, messageId }: ContentChunk, author: string, savedParts = 0): Part[] {
+  if (content.type !== "text") return parts;
+  // A notice of Fes can appear in the middle of a reply and must not split it. The same goes for a message of
+  // the user that steers the agent, which first finishes its sentence.
+  const before = parts.findLastIndex(({ author, kind }) => kind !== "notice" && author !== "user");
+  const index = messageId && parts[before]?.messageId === messageId ? before : parts.findLastIndex(({ kind }) => kind !== "notice");
+  const last = parts[index];
+  if (last?.kind === "text" && last.author === author && last.messageId === (messageId ?? undefined) && index >= savedParts) {
+    return parts.with(index, { ...last, text: last.text + content.text });
+  }
+  return content.text.trim() ? [...parts, { author, kind: "text", text: content.text, messageId: messageId ?? undefined }] : parts;
+}
+
+function withTool(parts: Part[], update: ToolCall | ToolCallUpdate, author: string): Part[] {
+  const known = parts.findLast((part) => part.toolCallId === update.toolCallId);
+  // An update carries only what changed since the last one.
+  const part: Part = {
+    author,
+    kind: "tool",
+    toolCallId: update.toolCallId,
+    text: update.title ?? known?.text ?? "Tool",
+    status:
+      update.status === "completed" ? "done" : update.status === "failed" ? "failed" : update.status ? "running" : (known?.status ?? "running"),
+    changes: known?.changes,
+    output: known?.output,
+    saved: known?.saved,
+  };
+  if (update.content) {
+    const changes = update.content.flatMap((item) =>
+      item.type === "diff" ? [{ path: item.path, oldText: item.oldText ?? "", newText: item.newText }] : [],
+    );
+    const output = update.content
+      .flatMap((item) => (item.type === "content" && item.content.type === "text" ? [item.content.text] : []))
+      .join("\n");
+    if (changes.length > 0) part.changes = changes;
+    if (output) part.output = output;
+  }
+  return known ? parts.map((other) => (other === known ? part : other)) : [...parts, part];
+}
+
+// Codex can start in "Read-only", as it does on Windows without its sandbox. That mode promises to ask before an edit,
+// but the adapter starts sessions with an automatic reviewer that approves instead of the user, until a mode is set.
+async function askBeforeEdits(agent: Agent, sessionId: string, profile: Profile, options: SessionConfigOption[]) {
+  const mode = options.find(({ category }) => category === "mode");
+  if (profile.agent !== "codex" || mode?.currentValue !== "read-only") return;
+  await agent.request(methods.agent.session.setConfigOption, { sessionId, configId: mode.id, value: "read-only" });
+}
+
+function cancel(request: AgentRequest) {
+  if (request.kind === "permission") request.answer({ outcome: { outcome: "cancelled" } });
+  else if (request.kind === "question") request.answer({ action: "cancel" });
+}
+
+const modelsIn = (options: SessionConfigOption[]) => {
+  const option = options.find(({ category }) => category === "model");
+  return option?.type === "select" ? option.options.flatMap((entry) => ("options" in entry ? entry.options : [entry])) : [];
+};
 
 function errorText(error: unknown) {
   const { message, data } = error as { message?: string; data?: { details?: string; message?: string } };

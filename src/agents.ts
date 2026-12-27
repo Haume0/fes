@@ -1,6 +1,7 @@
 // The limits of an account are in the unstable part of the protocol; both adapters are pinned with it.
 import { client, methods, ndJsonStream, PROTOCOL_VERSION } from "@agentclientprotocol/sdk/unstable";
 import type {
+  AnyMessage,
   CreateElicitationRequest,
   CreateElicitationResponse,
   McpServer,
@@ -241,6 +242,9 @@ function readOnlyOpenCode() {
   return { OPENCODE_CONFIG_CONTENT: JSON.stringify({ ...JSON.parse(process.env.OPENCODE_CONFIG_CONTENT ?? "{}"), permission, agent: { plan: { permission } } }) };
 }
 
+// What Claude Code runs in the background, such as a server, and "turn" for when it goes on by itself because of that.
+export type BackgroundTask = { sessionUpdate: string; asyncTaskId: string; name?: string; description?: string; taskType?: string; state?: string };
+
 export async function connectAgent(
   profile: Profile,
   handlers: {
@@ -248,6 +252,7 @@ export async function connectAgent(
     onLimits: (pools: QuotaPool[]) => void;
     onPermission: (request: RequestPermissionRequest) => Promise<RequestPermissionResponse>;
     onQuestion: (request: CreateElicitationRequest) => Promise<CreateElicitationResponse>;
+    onBackgroundTask?: (task: BackgroundTask) => void;
   },
   isReadOnly = false,
 ) {
@@ -261,22 +266,30 @@ export async function connectAgent(
     stderr: Bun.file(join(FES_HOME, "logs", `${profile.name}.log`)),
   });
 
+  const stream = ndJsonStream(
+    new WritableStream({
+      write: async (chunk) => {
+        child.stdin.write(chunk);
+        await child.stdin.flush();
+      },
+    }),
+    child.stdout,
+  );
+  // Not part of ACP yet, so its library refuses these updates and they are taken out before it sees them.
+  const withoutTasks = new TransformStream<AnyMessage, AnyMessage>({
+    transform(message, controller) {
+      const { method, params } = message as { method?: string; params?: { update: BackgroundTask } };
+      if (method === methods.client.session.update && params?.update.sessionUpdate.startsWith("async_task_")) handlers.onBackgroundTask?.(params.update);
+      else controller.enqueue(message);
+    },
+  });
+
   const connection = client({ name: "fes" })
     .onNotification(methods.client.session.update, ({ params }) => handlers.onUpdate(params.update))
     .onNotification(methods.client.quota.statusUpdate, ({ params }) => handlers.onLimits(params.pools))
     .onRequest(methods.client.session.requestPermission, ({ params }) => handlers.onPermission(params))
     .onRequest(methods.client.elicitation.create, ({ params }) => handlers.onQuestion(params))
-    .connect(
-      ndJsonStream(
-        new WritableStream({
-          write: async (chunk) => {
-            child.stdin.write(chunk);
-            await child.stdin.flush();
-          },
-        }),
-        child.stdout,
-      ),
-    );
+    .connect({ writable: stream.writable, readable: stream.readable.pipeThrough(withoutTasks) });
 
   // Closing stdin lets the adapter stop the agent process it started; killing the adapter
   // leaves that process running on session files the next profile is about to open.
@@ -293,11 +306,16 @@ export async function connectAgent(
       clientInfo: { name: "fes", title: "Fes", version: packageJson.version },
       // Without form support the adapters take away the agent's tool for asking the user a question.
       // Cursors are the points where a session can be cut, for going back to an earlier message.
-      clientCapabilities: { elicitation: { form: {} }, session: { cursors: {} } },
+      clientCapabilities: {
+        elicitation: { form: {} },
+        session: { cursors: {} },
+        // Makes the adapter tell what runs in the background. In Codex the same switch takes away the own answer to a question.
+        ...(profile.agent === "claude" && { _meta: { jetbrains: { air: { version: 1, capabilities: ["asyncTasks"] } } } }),
+      },
     });
     // Not part of ACP yet, but the agents that can do it agree on this name.
     const canSteer = (_meta?.steering as { supported?: boolean } | undefined)?.supported === true;
-    return { agent: connection.agent, capabilities: agentCapabilities, canSteer, close };
+    return { agent: connection.agent, capabilities: agentCapabilities, canSteer, close, exited: child.exited };
   } catch (error) {
     await close();
     throw error;
