@@ -459,9 +459,9 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
     }
     if (kind === "skill") {
       const request = picker && "question" in picker ? (picker.question ?? "") : "";
-      return listSkills(cwd).map(({ name, mention, description, from }) => ({
-        name,
-        description: `${from} · ${description.replaceAll("\n", " ")}`,
+      return listSkills(cwd).map(({ mention, description }) => ({
+        name: mention,
+        description: description.replaceAll("\n", " "),
         pick: () => writeInput(`${mention} ${request}`),
       }));
     }

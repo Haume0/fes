@@ -2,6 +2,7 @@ import { structuredPatch } from "diff";
 import { sep } from "node:path";
 import { memo } from "react";
 import type { FileChange, Part } from "../chat.ts";
+import { MENTION } from "../skills.ts";
 import { useTheme } from "./theme.tsx";
 
 const DETAIL_LINES = 20;
@@ -121,7 +122,10 @@ export const TranscriptPart = memo(function TranscriptPart({
           →
         </text>
         <text flexShrink={1} fg={color.text}>
-          <strong>{part.text}</strong>
+          <strong>
+            {/* The group in the pattern puts every mention at an odd place. */}
+            {part.text.split(MENTION).map((piece, index) => (index % 2 ? <span key={index} fg={color.accent}>{piece}</span> : piece))}
+          </strong>
           {part.isSteer && <span fg={color.faint}>{"\n"}sent right away (steer)</span>}
         </text>
       </box>

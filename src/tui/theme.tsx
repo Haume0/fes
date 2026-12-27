@@ -93,6 +93,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
           "markup.link.label": { fg: color.blue, underline: true },
           "markup.link.url": { fg: color.muted },
           keyword: { fg: color.pink },
+          skill: { fg: color.accent },
           string: { fg: color.green },
           number: { fg: color.yellow },
           constant: { fg: color.yellow },

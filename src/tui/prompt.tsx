@@ -7,7 +7,7 @@ import type { Chat, ChatState } from "../chat.ts";
 import { listPrompts } from "../db.ts";
 import { listFiles } from "../files.ts";
 import { clipboardImage, imagePaths, saveImage } from "../images.ts";
-import { listSkills } from "../skills.ts";
+import { listSkills, MENTION } from "../skills.ts";
 import { List } from "./list.tsx";
 import type { ListItem } from "./list.tsx";
 import { useTheme } from "./theme.tsx";
@@ -77,7 +77,7 @@ export function Prompt({
   children: ReactNode;
 }) {
   const renderer = useRenderer();
-  const { color } = useTheme();
+  const { color, syntaxStyle } = useTheme();
   const { cwd } = chat.conversation;
   const isWorking = state.turnStartedAt !== undefined;
   const [draft, setDraft] = useState("");
@@ -97,7 +97,21 @@ export function Prompt({
   // "/low" anywhere in the message, or "claude@low" for the skills of one agent.
   const [, typed = "", from, skillFilter = ""] = beforeCursor.match(/(?:^|\s)((?:\/|(claude|codex|opencode|antigravity|\.agents)@)([^\s/]*))$/) ?? [];
   const isNaming = typed !== "";
-  const skills = useMemo(() => (isNaming ? listSkills(cwd) : []), [isNaming, cwd]);
+  // Read once for a whole message, not with every key.
+  const needsSkills = isNaming || draft.search(MENTION) >= 0;
+  const skills = useMemo(() => (needsSkills ? listSkills(cwd) : []), [needsSkills, cwd]);
+
+  // Only a skill that exists gets the color, so a typo shows before sending.
+  useEffect(() => {
+    input.current!.clearAllHighlights();
+    draft.split("\n").forEach((line, row) => {
+      for (const { 0: mention, index } of line.matchAll(MENTION)) {
+        if (!skills.some((skill) => skill.mention === mention)) continue;
+        const start = Bun.stringWidth(line.slice(0, index));
+        input.current!.addHighlight(row, { start, end: start + Bun.stringWidth(mention), styleId: syntaxStyle.getStyleId("skill")! });
+      }
+    });
+  }, [draft, skills, syntaxStyle]);
 
   const menu =
     !isActive || (draft && draft === dismissedAt) ? [] : command !== undefined ? [...commandMenu(command), ...skillMenu()] : isMentioning ? fileMenu(mention) : isNaming ? skillMenu() : [];
@@ -127,12 +141,12 @@ export function Prompt({
     return skills
       .filter((skill) => (!from || skill.from === from) && position(skill) >= 0)
       .sort((a, b) => Math.sign(position(a)) - Math.sign(position(b)))
-      .map(({ name, mention, from, description }) => {
+      .map(({ mention, description }) => {
         const insert = () => {
           for (const _ of typed) input.current!.deleteCharBackward();
           input.current!.insertText(`${mention} `);
         };
-        return { name, description: `${from} · ${description}`, pick: insert, complete: insert };
+        return { name: mention, description, pick: insert, complete: insert };
       });
   }
 
@@ -279,6 +293,7 @@ export function Prompt({
           placeholder={isWorking ? "Add a follow-up" : state.parts.length > 0 ? "Reply" : "What are we doing?"}
           placeholderColor={color.faint}
           textColor={color.text}
+          syntaxStyle={syntaxStyle}
           cursorColor={color.text}
           keyBindings={[
             { name: "return", action: "submit" },

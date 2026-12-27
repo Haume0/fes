@@ -61,8 +61,11 @@ export function skillsOfOthers(cwd: string, agent: Profile["agent"]) {
 // Agents write the skill of a plugin as plugin:skill.
 export const findSkill = (cwd: string, name: string) => listSkills(cwd).find((skill) => [skill.mention, skill.name].includes(name) || skill.name === name.split(":").at(-1));
 
+// "claude@low-poly", without the punctuation after it
+export const MENTION = /(?<![^\s("'])((?:claude|codex|opencode|antigravity|\.agents)@[^\s,;:!?()"'’]*[^\s,;:!?()"'’.])/g;
+
 export function mentionedSkills(cwd: string, text: string) {
-  const mentions = text.match(/(?<![^\s("'])(?:claude|codex|opencode|antigravity|\.agents)@[^\s,;:!?()"'’]+/g)?.map((mention) => mention.replace(/\.+$/, ""));
+  const mentions = text.match(MENTION);
   return mentions ? listSkills(cwd).filter(({ mention }) => mentions.includes(mention)) : [];
 }
 
@@ -70,4 +73,4 @@ export function mentionedSkills(cwd: string, text: string) {
 export const withSkills = (text: string, skills: Skill[]) => (skills.length > 0 ? [text, "Use these skills for it:", ...skills.map(readSkill)].join("\n\n") : text);
 
 export const readSkill = ({ name, folder }: Skill) =>
-  `This is the skill ${name}. It is in the folder ${folder}, and the paths in it are relative to that folder.\n\n${readFileSync(join(folder, "SKILL.md"), "utf8")}`;
+  `This is the full text of the skill ${name}, which the user gives you to follow. Its other files are in the folder ${folder}: open the ones you need there by their full path, also when that is outside the project.\n\n${readFileSync(join(folder, "SKILL.md"), "utf8")}`;
