@@ -158,7 +158,7 @@ An extra account has its own login and shares the rest with the installed agent:
 | `ctrl+c` | stop or clear the input; twice to leave |
 | `/ask codex is this right?` | ask another agent without switching to it |
 | `/use codex` | go straight to an agent or account |
-| `/resume`, `/clear` | open an earlier conversation in this folder, start a new one; in the list, `ctrl+a` shows all projects (Fes asks before it changes the folder) and `ctrl+d` deletes one |
+| `/resume`, `/clear` | open an earlier conversation in this folder, start a new one; in the list, `ctrl+a` shows all projects (Fes asks before it changes the folder) and `ctrl+d` twice deletes one |
 | `/config` | the settings of Fes, such as what a message does while an agent works |
 | `/cd ../website` | move the conversation and the agent to another folder; changes from before cannot be taken back after that |
 | `/rename checkout bug` | give the conversation a name for the `/resume` list |

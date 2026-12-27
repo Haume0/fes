@@ -641,8 +641,8 @@ test("a conversation gets a name for the list, and loses it when it is deleted",
   expect(listRecentConversations(cwd)[0]!.title).toBe("checkout bug");
 
   fes.tui.mockInput.pressKey("d", { ctrl: true });
-  fes.tui.mockInput.pressEnter();
-  await fes.waitFor("Press enter to delete", true);
+  fes.tui.mockInput.pressKey("d", { ctrl: true });
+  await fes.waitFor("checkout bug", true);
   expect(db.query("SELECT 1 FROM conversations WHERE title = 'checkout bug'").get()).toBeNull();
 }, 60_000);
 
@@ -661,18 +661,22 @@ test("a conversation can be deleted, also the open one", async () => {
   await fes.ask("DELETE-OPEN question");
   db.query("UPDATE messages SET text = text || ? WHERE text = 'DELETE-OPEN question'").run(` [Image #${alsoElsewhere}]`);
 
-  // The key only asks, also when it is held, and moving away takes it back.
+  // The first press only asks, and moving away takes it back.
   await fes.type("/resume");
   await fes.waitFor("ctrl+d to delete");
-  for (let i = 0; i < 5; i++) fes.tui.mockInput.pressKey("d", { ctrl: true });
-  await fes.waitFor("Press enter to delete");
+  fes.tui.mockInput.pressKey("d", { ctrl: true });
+  await fes.waitFor("Press ctrl+d again to delete");
   fes.tui.mockInput.pressArrow("down");
-  await fes.waitFor("Press enter to delete", true);
+  await fes.waitFor("Press ctrl+d again to delete", true);
   expect(count("messages WHERE conversation_id = ?", old)).toBeGreaterThan(0);
 
-  fes.tui.mockInput.pressKey("d", { ctrl: true });
-  fes.tui.mockInput.pressEnter();
+  // A held key repeats, but deletes only one row.
+  for (let i = 0; i < 10; i++) {
+    fes.tui.mockInput.pressKey("d", { ctrl: true });
+    await Bun.sleep(30);
+  }
   await fes.waitFor("DELETE-OLD", true);
+  expect(count("messages WHERE text LIKE 'DELETE-OPEN%'")).toBe(1);
   expect(count("messages WHERE conversation_id = ?", old)).toBe(0);
   expect(count("agent_sessions WHERE conversation_id = ?", old)).toBe(0);
   expect(count("images WHERE id = ?", onlyHere)).toBe(0);
@@ -685,7 +689,7 @@ test("a conversation can be deleted, also the open one", async () => {
   await fes.type("/resume");
   await fes.waitFor("ctrl+d to delete");
   fes.tui.mockInput.pressKey("d", { ctrl: true });
-  fes.tui.mockInput.pressEnter();
+  fes.tui.mockInput.pressKey("d", { ctrl: true });
   await fes.waitFor("DELETE-OPEN", true);
   fes.tui.mockInput.pressEscape();
   await fes.waitFor("Opening", true);
