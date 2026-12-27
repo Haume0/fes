@@ -111,7 +111,7 @@ It answers in a second session that gets the messages of the conversation. It ca
 - Plain words work too, such as "let codex do this". Your agent only does it when you ask, because it uses the limits of the other account.
 - The other agent has the permissions of its own settings. What it wants to ask shows up in Fes with its name.
 - `/tasks` shows what runs in the background and stops it. `esc` only stops the agent you talk to. Leaving Fes stops everything.
-- Going back takes back what the other agent changed too.
+- Going back also takes back what the other agent changed since that message.
 
 A command that Claude Code leaves running in the background, such as a server, is in `/tasks` as well. When it ends, Claude Code goes on by itself.
 
@@ -125,7 +125,7 @@ Press `↓` to go through everything that is not committed, file by file, with t
 
 Press `esc` twice (or type `/rewind`), choose one of your messages and what to take back: the conversation and the code, only the conversation, or only the code. The message returns to the input, so you can change it and send it again.
 
-- Only what the agents changed is taken back, also when a command of theirs did it. Your own edits stay. If you changed the same lines, Fes leaves that file as it is and says so before you choose.
+- Only what the agents changed is taken back, also when a command of theirs did it. Your own edits stay, except those you make while an agent works. If you changed the same lines, Fes leaves that file as it is and says so before you choose.
 - Claude Code and Codex remember everything up to that point. OpenCode and Antigravity start again from the messages that are left.
 - Took back too much? `/rewind` also has **Bring back the code**.
 - The code part needs a git project. Fes keeps its copies in `~/.fes/snapshots` for 30 days and leaves your repository alone. Ignored files, and new files over 2 MB, are not part of it.

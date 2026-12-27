@@ -12,6 +12,7 @@ import type {
   SessionConfigOption,
   SessionUpdate,
   ToolCall,
+  ToolCallContent,
   ToolCallUpdate,
   SystemPrompt,
   UsageUpdate,
@@ -34,8 +35,8 @@ export type Part = {
   // A notice is Fes talking to the user. It is shown but is not part of the conversation.
   // The text of a shell part is the command on the first line and then its output.
   // An undo is the user taking back changes of the agents, who have to know about it. So do they when the user moves the
-  // conversation to another folder, and when a delegated task ends.
-  kind: "text" | "tool" | "shell" | "undo" | "move" | "delegate" | "notice" | "error";
+  // conversation to another folder, and what happens in the background.
+  kind: "text" | "tool" | "shell" | "undo" | "move" | "background" | "notice" | "error";
   text: string;
   toolCallId?: string;
   messageId?: string;
@@ -55,7 +56,7 @@ type AskingTask = Pick<Task, "id" | "author">;
 
 // The task is set when a delegated agent asks, and not the opened one.
 export type AgentRequest =
-  | { id: number; kind: "permission"; task?: AskingTask; request: RequestPermissionRequest; answer: (response: RequestPermissionResponse) => void }
+  | { id: number; kind: "permission"; task?: AskingTask; request: RequestPermissionRequest; content: () => ToolCallContent[]; answer: (response: RequestPermissionResponse) => void }
   | { id: number; kind: "question"; task?: AskingTask; request: CreateElicitationRequest; answer: (response: CreateElicitationResponse) => void }
   | { id: number; kind: "limit"; profile: Profile; resetsAt?: string; answer: (next: Profile | undefined) => void };
 
@@ -156,10 +157,14 @@ export class Chat {
   private mayDelegate = false;
   // By the id of the task.
   private delegated = new Map<string, { stop: () => void; ended: Promise<void> }>();
-  private finished: { parts: Part[]; result: string; before?: string; after?: string; isStopped: boolean }[] = [];
+  private finished: { parts: Part[]; result: string; isStopped: boolean }[] = [];
   // The turn that Claude Code started by itself, and what ends it.
   private ownTurn: { id: string; reason: string } | undefined;
   private endOwnTurn: (() => void) | undefined;
+  // It started while another turn was on screen, which has to count its changes.
+  private hadOwnTurn = false;
+  // Counts the stops, because the next turn already resets whether this one was stopped.
+  private stops = 0;
 
   constructor(readonly conversation: Conversation) {
     const profile = listProfiles().find(({ name }) => name === conversation.profile) ?? listProfiles()[0]!;
@@ -238,7 +243,7 @@ export class Chat {
         const isDelegate = title === "fes: delegate" || (name === "call_mcp_tool" && (rawInput as { ServerName?: string }).ServerName === "fes");
         const allow = request.options.find(({ kind }) => kind === "allow_once");
         if (this.mayDelegate && isDelegate && allow) return Promise.resolve({ outcome: { outcome: "selected", optionId: allow.optionId } });
-        return new Promise((answer) => this.ask({ id: ++this.lastRequestId, kind: "permission", request, answer }));
+        return new Promise((answer) => this.ask({ id: ++this.lastRequestId, kind: "permission", request, content: () => contentOf(request, this.state.parts), answer }));
       },
       onQuestion: (request) => new Promise((answer) => this.ask({ id: ++this.lastRequestId, kind: "question", request, answer })),
       onBackgroundTask: (task) => this.receiveTask(task),
@@ -246,7 +251,12 @@ export class Chat {
     this.connection = connection;
     this.ownTurn = undefined;
     // Without this a turn of its own that the agent dies in would never end.
-    void connection.exited.then(() => this.connection === connection && this.endOwnTurn?.());
+    void connection.exited.then(() => {
+      if (this.connection !== connection) return;
+      this.ownTurn = undefined;
+      this.endOwnTurn?.();
+      this.set({ tasks: this.state.tasks.filter(({ isDelegated }) => isDelegated) });
+    });
 
     const setup: NewSessionRequest = {
       cwd: this.conversation.cwd,
@@ -360,7 +370,7 @@ export class Chat {
     const promptId = this.save();
     const saving = this.keepSaving();
     // It changes nothing, but going back needs to know that for every message.
-    const now = (await takeSnapshot(this.conversation.cwd, this.conversation.id)) ?? null;
+    const now = (await this.takeTurnSnapshot()) ?? null;
     db.query("INSERT INTO turns (message_id, before, after) VALUES (?, ?, ?)").run(promptId, now, now);
 
     let reader: Awaited<ReturnType<Chat["openReader"]>> | undefined;
@@ -385,6 +395,7 @@ export class Chat {
     }
 
     this.asking = undefined;
+    await this.takeTurnSnapshot();
     // Its end takes a moment that only the next switch has to wait for.
     const closing = reader?.close();
     this.switching = this.switching.then(() => closing);
@@ -413,8 +424,11 @@ export class Chat {
   private async delegate({ agent: name, task, model }: DelegateArguments) {
     const profile = listProfiles().find((other) => other.name === name);
     if (!profile || !task) return `Not started. Name a task and one of these agents: ${listProfiles().map(({ name }) => name).join(", ")}`;
-    const { cwd, id: conversationId } = this.conversation;
+    // After esc a call that was already on its way can still arrive.
+    if (this.stopped || !(this.promptId ?? this.endOwnTurn)) return "Not started, because your turn has ended.";
+    const { cwd } = this.conversation;
     const id = `delegated-${++this.lastTaskId}`;
+    const { stops } = this;
     const requests = new Set<AgentRequest>();
     let parts: Part[] = [];
     let connection: Awaited<ReturnType<typeof connectAgent>> | undefined;
@@ -428,7 +442,7 @@ export class Chat {
           this.set({ tasks: this.state.tasks.map((other) => (other.id === id ? { ...other, activity } : other)) });
         },
         onLimits: (pools) => this.receiveLimits(profile, pools),
-        onPermission: (request) => new Promise((answer) => requests.add(this.ask({ id: ++this.lastRequestId, kind: "permission", task: { id, author: name }, request, answer }))),
+        onPermission: (request) => new Promise((answer) => requests.add(this.ask({ id: ++this.lastRequestId, kind: "permission", task: { id, author: name }, request, content: () => contentOf(request, parts), answer }))),
         onQuestion: (request) => new Promise((answer) => requests.add(this.ask({ id: ++this.lastRequestId, kind: "question", task: { id, author: name }, request, answer }))),
       });
       const { agent } = connection;
@@ -445,30 +459,31 @@ export class Chat {
         if (!match) throw new Error(`${name} has no model "${model}". Its models: ${models.map(({ name }) => name).join(", ") || "it does not offer a choice"}`);
         await agent.request(methods.agent.session.setConfigOption, { sessionId, configId: configOptions!.find(({ category }) => category === "model")!.id, value: match.value });
       }
-      const before = await takeSnapshot(cwd, conversationId);
-      if (this.isClosing || this.stopped) throw new Error("The user stopped it.");
+      const images = imagesIn(task);
+      if (images.length > 0 && !connection.capabilities?.promptCapabilities?.image) this.notice(`${name} cannot see images.`);
+      if (this.isClosing || this.stops !== stops) throw new Error("The user stopped it.");
 
       let isStopped = false;
       const { close } = connection;
       const end = async (result: string) => {
-        this.delegated.delete(id);
         for (const request of requests) this.set({ requests: this.state.requests.filter((other) => other !== request) });
-        await close();
-        const after = before && (await takeSnapshot(cwd, conversationId));
-        this.finished.push({ parts: [start, ...parts.map((part): Part => (part.status === "running" ? { ...part, status: "failed" } : part))], result, before, after, isStopped });
+        await this.takeTurnSnapshot();
+        this.finished.push({ parts: [start, ...parts.map((part): Part => (part.status === "running" ? { ...part, status: "failed" } : part))], result, isStopped });
         this.set({ tasks: this.state.tasks.filter((other) => other.id !== id) });
         this.sendQueued();
+        await close();
+        this.delegated.delete(id);
       };
       const title = task.split("\n")[0]!;
       // Both can be the same agent with different models, so its name alone does not tell who did what.
-      const start: Part = { author: "fes", kind: "delegate", text: `${name} in the background: ${title}` };
+      const start: Part = { author: "fes", kind: "background", text: `${name} in the background: ${title}` };
       const stop = () => {
         isStopped = true;
         void agent.notify(methods.agent.session.cancel, { sessionId });
         for (const request of requests) cancel(request);
       };
       this.set({ tasks: [...this.state.tasks, { id, author: name, name: title, startedAt: Date.now(), isDelegated: true }] });
-      const ended = agent.request(methods.agent.session.prompt, { sessionId, prompt: [{ type: "text", text: `${DELEGATED}\n\n${task}` }] }).then(
+      const ended = agent.request(methods.agent.session.prompt, { sessionId, prompt: [{ type: "text", text: `${DELEGATED}\n\n${task}` }, ...images] }).then(
         () => end(isStopped ? `The user stopped ${name}: ${title}` : `${name} is done: ${title}`),
         (error) => end(`${name} failed: ${errorText(error)}`),
       );
@@ -486,12 +501,8 @@ export class Chat {
     this.finished = [];
     this.save();
     this.agentIsUpToDate = false;
-    for (const { parts, before, after } of reports) {
-      this.set({ parts: [...this.state.parts, ...parts] });
-      this.save();
-      db.query("INSERT INTO turns (message_id, before, after) VALUES (?, ?, ?)").run(parts[0]!.saved!.id, before ?? null, after ?? null);
-    }
-    const message: Part = { author: "fes", kind: "delegate", text: reports.map(({ result }) => result).join("\n") };
+    this.set({ parts: [...this.state.parts, ...reports.flatMap(({ parts }) => parts)] });
+    const message: Part = { author: "fes", kind: "background", text: reports.map(({ result }) => result).join("\n") };
     // After a stop the user decides what comes next.
     if (this.isClosing || this.state.connection !== "open" || reports.every(({ isStopped }) => isStopped)) {
       this.addPart(message);
@@ -505,11 +516,17 @@ export class Chat {
   stopTask(id: string) {
     const delegated = this.delegated.get(id);
     if (delegated) return delegated.stop();
-    void this.connection?.agent.request("_session/async_task/stop", { sessionId: this.sessionId, asyncTaskId: id }).catch((error) => this.showError(error));
+    void this.connection?.agent.request<{ stopped: boolean }>("_session/async_task/stop", { sessionId: this.sessionId, asyncTaskId: id }).then(
+      ({ stopped }) => stopped || this.notice(`${this.state.opened.name} does not let this task be stopped on its own.`),
+      (error) => this.showError(error),
+    );
   }
 
   private receiveTask({ sessionUpdate, asyncTaskId: id, name, description, taskType, state }: BackgroundTask) {
+    // An agent that is being closed can still tell something.
+    if (this.state.connection !== "open") return;
     if (taskType === "turn") {
+      this.hadOwnTurn = this.state.turnStartedAt !== undefined;
       this.ownTurn = { id, reason: description ?? "" };
       this.sendQueued();
     } else if (sessionUpdate === "async_task_spawned") {
@@ -525,27 +542,28 @@ export class Chat {
 
   // Claude Code goes on by itself when something is done that it left in the background.
   private async runOwnTurn(reason: string) {
-    const { profile } = this.state;
+    const { opened } = this.state;
     const ended = new Promise<void>((resolve) => (this.endOwnTurn = resolve));
     this.save();
     this.stopped = false;
     this.cursor = undefined;
     this.mayDelegate = false;
-    const start = this.state.parts.length;
-    this.set({ plan: [], asked: undefined, turnStartedAt: Date.now() });
-    if (reason) this.notice(reason);
+    const text = reason || `${opened.name} goes on by itself`;
+    this.set({ plan: [], asked: undefined, turnStartedAt: Date.now(), parts: [...this.state.parts, { author: "fes", kind: "background", text }] });
+    const messageId = this.save();
     const saving = this.keepSaving();
-    const before = await takeSnapshot(this.conversation.cwd, this.conversation.id);
+    const before = await this.takeTurnSnapshot();
+    db.query("INSERT INTO turns (message_id, agent, before) VALUES (?, ?, ?)").run(messageId, opened.agent, before ?? null);
     await ended;
     this.endOwnTurn = undefined;
     this.ownTurn = undefined;
     if (this.stopped) this.notice("Stopped");
-    const after = before && (await takeSnapshot(this.conversation.cwd, this.conversation.id));
+    const after = before && (await this.takeTurnSnapshot());
     clearInterval(saving);
     this.set({ turnStartedAt: undefined, parts: this.state.parts.map((part) => (part.status === "running" ? { ...part, status: "failed" } : part)) });
-    const lastId = this.save();
-    const first = this.state.parts.slice(start).find(({ saved }) => saved);
-    if (first) db.query("INSERT INTO turns (message_id, agent, before, after, session_id, cursor, seen_message_id) VALUES (?, ?, ?, ?, ?, ?, ?)").run(first.saved!.id, profile.agent, before ?? null, after ?? null, this.sessionId, (this.agentIsUpToDate && this.cursor) || null, lastId);
+    const lastId = Math.max(messageId, this.save());
+    const cursor = (this.agentIsUpToDate && this.cursor) || null;
+    db.query("UPDATE turns SET after = ?, session_id = ?, cursor = ?, seen_message_id = ? WHERE message_id = ?").run(after ?? null, this.sessionId, cursor, lastId, messageId);
   }
 
   // Opens another session, next to the one of the conversation, that can read the project but not change it.
@@ -679,6 +697,7 @@ export class Chat {
       show(errorText(error), "failed");
     }
 
+    if (this.hadOwnTurn) await this.takeTurnSnapshot();
     clearInterval(saving);
     this.shell = undefined;
     this.agentIsUpToDate = false;
@@ -695,7 +714,7 @@ export class Chat {
     const promptId = this.save();
     const saving = this.keepSaving();
     this.cursor = undefined;
-    const before = await takeSnapshot(this.conversation.cwd, this.conversation.id);
+    const before = await this.takeTurnSnapshot();
     db.query("INSERT INTO turns (message_id, agent, before) VALUES (?, ?, ?)").run(promptId, profile.agent, before ?? null);
     this.promptId = promptId;
 
@@ -735,7 +754,7 @@ export class Chat {
       }
       if (!this.isClosing) this.start(profile);
     }
-    const after = before && (await takeSnapshot(this.conversation.cwd, this.conversation.id));
+    const after = before && (await this.takeTurnSnapshot());
     clearInterval(saving);
     this.set({
       turnStartedAt: undefined,
@@ -782,16 +801,15 @@ export class Chat {
   stop() {
     if (!this.state.turnStartedAt) return;
     this.stopped = true;
+    this.stops++;
     if (this.shell) return killTree(this.shell);
     // While it still opens, it stops by itself before it gets the question.
     if (this.state.asked) return void this.asking?.agent.notify(methods.agent.session.cancel, { sessionId: this.asking.sessionId });
     void this.connection?.agent.notify(methods.agent.session.cancel, { sessionId: this.sessionId });
-    // This also stops a turn that the agent started by itself.
-    this.endOwnTurn?.();
-    for (const request of this.state.requests) {
-      // A delegated task goes on, so its question stays.
-      if (!("task" in request && request.task)) cancel(request);
-    }
+    // Claude Code tells when a turn that it started by itself has ended. If not, the user must still get on.
+    if (this.endOwnTurn) setTimeout(this.endOwnTurn, 5000);
+    // A delegated task goes on, so its question stays.
+    for (const request of this.state.requests) if (!isOfTask(request)) cancel(request);
   }
 
   async setOption(configId: string, value: string) {
@@ -811,6 +829,20 @@ export class Chat {
   previewUndo(message: Part) {
     const turns = this.turnsSince(message);
     return turns.length === 0 ? undefined : undoTurns(this.conversation.cwd, this.conversation.id, turns, true).catch(() => undefined);
+  }
+
+  // For the start and the end of a turn. What a delegated agent changes between two turns belongs to the earlier one, so
+  // that turns never overlap and going back takes back exactly what changed since a message, whoever changed it.
+  private async takeTurnSnapshot() {
+    const now = await takeSnapshot(this.conversation.cwd, this.conversation.id);
+    if (now && (this.delegated.size > 0 || this.hadOwnTurn)) {
+      db.query(
+        `UPDATE turns SET after = ? WHERE after IS NOT NULL AND message_id =
+         (SELECT MAX(t.message_id) FROM turns t JOIN messages m ON m.id = t.message_id WHERE m.conversation_id = ?)`,
+      ).run(now, this.conversation.id);
+    }
+    this.hadOwnTurn = false;
+    return now;
   }
 
   private turnsSince(message: Part) {
@@ -840,8 +872,18 @@ export class Chat {
     db.query("UPDATE conversations SET undos = ? WHERE id = ?").run(JSON.stringify(undos), this.conversation.id);
   }
 
+  // Asked again when the user has chosen, because a turn can start by itself meanwhile.
+  canGoBack() {
+    const { turnStartedAt, queue, tasks } = this.state;
+    // A delegated task would go on to change the files that are taken back.
+    const reason = turnStartedAt || queue.length > 0 ? "Stop the reply with esc" : tasks.some(({ isDelegated }) => isDelegated) ? "Stop the delegated tasks with /tasks" : undefined;
+    if (reason) this.notice(`${reason} before going back.`);
+    return !reason;
+  }
+
   // Goes back to before a message. False when nothing happened.
   async rewind(message: Part, { code, conversation }: { code: boolean; conversation: boolean }) {
+    if (!this.canGoBack()) return false;
     if (code) {
       // An agent that keeps the conversation still knows its changes, so it has to hear that they are gone.
       const undo = await this.undo(this.turnsSince(message), "Took back", !conversation);
@@ -879,6 +921,7 @@ export class Chat {
   }
 
   async bringBack() {
+    if (!this.canGoBack()) return;
     const { undos } = this;
     const undo = await this.undo(undos.slice(-1), "Brought back", true);
     // What could not be brought back can still be once the user has changed those files.
@@ -995,7 +1038,9 @@ export class Chat {
     // The next message starts a fresh process, which also covers an agent that crashed.
     const broken = this.connection;
     this.connection = undefined;
-    this.set({ connection: "failed", requests: [], options: [] });
+    this.ownTurn = undefined;
+    // A delegated task goes on, so its question stays.
+    this.set({ connection: "failed", requests: this.state.requests.filter(isOfTask), options: [], tasks: this.state.tasks.filter(({ isDelegated }) => isDelegated) });
     this.switching = this.switching.then(() => broken?.close());
 
     if ((error as { code?: number }).code === QUOTA_EXCEEDED && listProfiles().length > 1) {
@@ -1106,6 +1151,17 @@ async function askBeforeEdits(agent: Agent, sessionId: string, profile: Profile,
   const mode = options.find(({ category }) => category === "mode");
   if (profile.agent !== "codex" || mode?.currentValue !== "read-only") return;
   await agent.request(methods.agent.session.setConfigOption, { sessionId, configId: mode.id, value: "read-only" });
+}
+
+const isOfTask = (request: AgentRequest) => "task" in request && request.task !== undefined;
+
+// With its background tasks switched on, the Claude adapter leaves out what it already sent with the tool: the diff or
+// the plan, which the user has to see before allowing it. Read each time it is drawn, because it can come after the request.
+function contentOf({ toolCall }: RequestPermissionRequest, parts: Part[]): ToolCallContent[] {
+  if (toolCall.content?.length) return toolCall.content;
+  const tool = parts.findLast(({ toolCallId }) => toolCallId === toolCall.toolCallId);
+  const changes = (tool?.changes ?? []).map((change) => ({ type: "diff" as const, ...change }));
+  return tool?.output ? [...changes, { type: "content", content: { type: "text", text: tool.output } }] : changes;
 }
 
 function cancel(request: AgentRequest) {

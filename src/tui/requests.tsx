@@ -9,7 +9,7 @@ import { List } from "./list.tsx";
 import { useTheme } from "./theme.tsx";
 import { Diff } from "./transcript.tsx";
 
-export function Permission({ request, task, answer }: Extract<AgentRequest, { kind: "permission" }>) {
+export function Permission({ request, task, content, answer }: Extract<AgentRequest, { kind: "permission" }>) {
   const { toolCall, options } = request;
   const { height } = useTerminalDimensions();
   const { color, syntaxStyle } = useTheme();
@@ -36,7 +36,7 @@ export function Permission({ request, task, answer }: Extract<AgentRequest, { ki
           }}
         >
         <text fg={color.muted}>{toolCall.title ?? "The agent asks for permission"}</text>
-        {toolCall.content?.map((item, index) => {
+        {content().map((item, index) => {
           if (item.type === "diff") return <Diff key={index} change={{ ...item, oldText: item.oldText ?? "" }} />;
           if (item.type === "content" && item.content.type === "text") {
             return <markdown key={index} content={item.content.text} syntaxStyle={syntaxStyle} fg={color.muted} />;

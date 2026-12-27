@@ -25,7 +25,7 @@ export function serveDelegateTool(delegate: (args: DelegateArguments) => Promise
             type: "object",
             properties: {
               agent: { type: "string", enum: listProfiles().map(({ name }) => name) },
-              task: { type: "string", description: "Everything it has to know, because it does not see this conversation: the goal, the files, the decisions made so far and how to check the result." },
+              task: { type: "string", description: "Everything it has to know, because it does not see this conversation: the goal, the files, the decisions made so far and how to check the result. Write [Image #1] as it is, and it gets the image." },
               model: { type: "string", description: "Only when the user names a model. A part of the name is enough; a wrong one is answered with the list of its models." },
             },
             required: ["agent", "task"],

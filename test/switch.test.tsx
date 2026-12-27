@@ -67,6 +67,9 @@ const slowReply = (message: object) => {
 
 const CLAUDE_TOOLS: Record<string, { name: string; input: unknown }> = {
   "CREATE-FILE": { name: "Write", input: { file_path: join(cwd, "note.txt"), content: "hi\n" } },
+  "CREATE-OTHER": { name: "Write", input: { file_path: join(cwd, "other.txt"), content: "other\n" } },
+  "EDIT-FILE": { name: "Edit", input: { file_path: join(cwd, "note.txt"), old_string: "hi", new_string: "GOLD-THREAD" } },
+  "PLAN-IT": { name: "ExitPlanMode", input: {} },
   "RUN-IN-BACKGROUND": { name: "Bash", input: { command: "sleep 4", description: "sleeps", run_in_background: true } },
   "LONG-IN-BACKGROUND": { name: "Bash", input: { command: "sleep 400", description: "sleeps long", run_in_background: true } },
   "ASK-ME": {
@@ -124,6 +127,7 @@ const api = Bun.serve({
     }
 
     if (pathname.endsWith("/responses")) {
+      if (JSON.stringify(body.input).includes("SLOW-ANSWER")) await Bun.sleep(6000);
       const input = JSON.stringify(body.input);
       if (!input.includes("focus only on creating a title")) requests.push({ key, model: body.model, body: input, tools: JSON.stringify(body.tools) });
       const resetsAt = Math.floor(Date.now() / 1000) + 3600;
@@ -1361,6 +1365,12 @@ test("a task goes to another agent and the user goes on meanwhile", async () => 
   await type("/delegate codex CODEX-WRITE a note");
   await waitFor("codex in the background");
   await waitFor("Working", true);
+  await type("CREATE-OTHER please");
+  await waitFor("Allow this?");
+  await Bun.sleep(600);
+  tui.mockInput.pressKey("1");
+  await waitFor("+1 -0");
+  await waitFor("Working", true);
   let frame = await ask("and what is two plus two?");
   expect(frame).toMatch(/codex in the background \d+s +CODEX-WRITE a note +\/tasks/);
   await type("/undo");
@@ -1378,11 +1388,18 @@ test("a task goes to another agent and the user goes on meanwhile", async () => 
   expect(requests.at(-1)!.body).toMatch(/GRAY-HERON[^]*echo hi > note.txt[^]*Report of a delegated task: codex is done/);
 
   // What it changed goes back with the message that asked for it.
-  await goBack(1, "Conversation and code");
+  // Going back takes back what changed since a message, and not the rest of a task that started before it.
+  await goBack(0, "Conversation and code");
   await waitFor("codex is done", true);
   await waitFor("Opening", true);
   expect(existsSync(join(cwd, "note.txt"))).toBe(false);
-  expect(db.query("SELECT 1 FROM messages WHERE kind = 'delegate'").get()).toBeNull();
+  expect(existsSync(join(cwd, "other.txt"))).toBe(true);
+  tui.mockInput.pressCtrlC();
+  await goBack(1, "Conversation and code");
+  await waitFor("CREATE-OTHER", true);
+  await waitFor("Opening", true);
+  expect(existsSync(join(cwd, "other.txt"))).toBe(false);
+  expect(db.query("SELECT 1 FROM messages WHERE kind = 'background'").get()).toBeNull();
 }, 60_000);
 
 test("a delegated task asks for itself, runs on the chosen model and can be stopped", async () => {
@@ -1415,6 +1432,15 @@ test("a delegated task asks for itself, runs on the chosen model and can be stop
   frame = await waitFor("claude-2 in the background");
   expect(frame).toMatch(/→ \/delegate claude-2 \(Haiku[^)]*\) look around/);
   await waitFor("Working", true);
+  await type("/resume");
+  await waitFor("ctrl+d to delete");
+  tui.mockInput.pressKey("d", { ctrl: true });
+  await waitFor("Press ctrl+d again");
+  await Bun.sleep(400);
+  tui.mockInput.pressKey("d", { ctrl: true });
+  await waitFor("Stop the delegated tasks with /tasks before deleting");
+  tui.mockInput.pressEscape();
+  await waitFor("ctrl+d to delete", true);
   await type("/tasks");
   await waitFor("enter to stop");
   delegateGate.resolve();
@@ -1422,8 +1448,9 @@ test("a delegated task asks for itself, runs on the chosen model and can be stop
   await reportRead(waitFor);
   await waitFor("Working", true);
   expect(requests.findLast(({ key }) => key === "key-claude-2")!.model).toContain("haiku");
+  expect(tui.captureCharFrame()).toMatch(/→ claude-2 · look around +done/);
   tui.mockInput.pressEscape();
-  await waitFor("Nothing to choose here", true);
+  await waitFor("type to filter", true);
 
   // A name that does not exist is answered with those that do, so that the agent can tell the user.
   await type("/delegate claude-2 (nonsense) look around");
@@ -1450,6 +1477,93 @@ test("claude goes on by itself when a command in the background is done", async 
   await waitFor("→ claude · sleeps long");
   await type("");
   await waitFor("in the background", true);
+}, 60_000);
+
+test("claude shows the diff that it asks about", async () => {
+  const { tui, waitFor, type } = await startFes();
+  await type("CREATE-FILE please");
+  await waitFor("Allow this?");
+  await Bun.sleep(600);
+  tui.mockInput.pressKey("1");
+  await waitFor("Working", true);
+  await type("EDIT-FILE please");
+  await waitFor("Allow this?");
+  expect(await waitFor("GOLD-THREAD")).toMatch(/Allow this\?[^]*GOLD-THREAD[^]*1\. Yes/);
+}, 60_000);
+
+test.skipIf(isWindows)("claude shows the plan that it asks about", async () => {
+  const { waitFor, type, ask } = await startFes();
+  await type("/permissions plan");
+  await waitFor("Plan (shift+tab)");
+  await ask("think about it");
+  // Claude writes its plan to this file first.
+  const [file] = requests.at(-1)!.body.match(/[^" ]+installed-claude\/plans\/[\w-]+\.md/)!;
+  mkdirSync(join(file, ".."), { recursive: true });
+  writeFileSync(file, "# Plan\n\nSew the SILVER-FES first.\n");
+  await type("PLAN-IT please");
+  await waitFor("Allow this?");
+  expect(await waitFor("SILVER-FES")).toMatch(/Allow this\?[^]*SILVER-FES[^]*1\. /);
+}, 60_000);
+
+test("a delegated task outlives a failing agent, and is not started after esc", async () => {
+  const { tui, waitFor, type, use } = await startFes();
+  await type("/delegate codex look around");
+  await waitFor("fes: delegate");
+  await type("!echo next");
+  tui.mockInput.pressEscape();
+  await waitFor("Stopped");
+  await waitFor("! echo next");
+  await Bun.sleep(3000);
+  expect(await waitFor("Working", true)).not.toContain("codex in the background");
+
+  await use("codex");
+  await type("/delegate claude CREATE-FILE please");
+  await waitFor("claude in the background");
+  await waitFor("Working", true);
+  isWaitDue = true;
+  limitedKey = "key-codex";
+  await type("WAIT-A-BIT");
+  await waitFor("Working");
+  await Bun.sleep(500);
+  delegateGate.resolve();
+  await waitFor("Allow this for claude?");
+  await waitFor("hit your usage limit");
+  limitedKey = "";
+  await Bun.sleep(300);
+  expect(await waitFor("Allow this for claude?")).toContain("esc to stop claude");
+  tui.mockInput.pressKey("1");
+  await waitFor("codex reached its limit");
+  tui.mockInput.pressEscape();
+  await waitFor("claude is done: CREATE-FILE please");
+}, 60_000);
+
+test("a turn that claude starts by itself can be stopped, and is taken back during a question to another agent", async () => {
+  await $`git init -q ${cwd}`.quiet();
+  const { tui, waitFor, type, goBack } = await startFes();
+  await type("RUN-IN-BACKGROUND, not WAIT-A-BIT");
+  await waitFor("claude in the background");
+  await waitFor("Working", true);
+  isWaitDue = true;
+  await waitFor('Background command "sleeps" completed');
+  await waitFor("Working");
+  await Bun.sleep(300);
+  tui.mockInput.pressEscape();
+  await waitFor("Stopped");
+  await waitFor("Working", true);
+
+  await type("RUN-IN-BACKGROUND again");
+  await waitFor("claude in the background");
+  await waitFor("Working", true);
+  await type("/ask codex SLOW-ANSWER");
+  await waitFor("codex is answering");
+  // Stands in for what claude changes meanwhile.
+  await waitFor("/tasks", true);
+  writeFileSync(join(cwd, "note.txt"), "by claude\n");
+  await waitFor("codex is answering", true);
+  await waitFor("Working", true);
+  await goBack(0, "Conversation and code");
+  await waitFor("⬢ codex", true);
+  expect(existsSync(join(cwd, "note.txt"))).toBe(false);
 }, 60_000);
 
 test("codex hands a task to claude", () => delegates("codex", "claude"), 60_000);

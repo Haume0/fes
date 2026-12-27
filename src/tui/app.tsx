@@ -8,7 +8,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { AGENTS, findProgram, installAdapter, loginCommand, READ_ONLY_MODES, typedPath } from "../agents.ts";
 import type { Account } from "../agents.ts";
 import { Chat, DELEGATE } from "../chat.ts";
-import type { ChatState, Part } from "../chat.ts";
+import type { ChatState, Part, Task } from "../chat.ts";
 import { addProfile, createConversation, deleteConversation, listProfiles, listRecentConversations, moveConversation, renameConversation } from "../db.ts";
 import type { Conversation, Profile } from "../db.ts";
 import { readSettings, saveSettings } from "../settings.ts";
@@ -60,7 +60,7 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
   const { height } = useTerminalDimensions();
   const [chat, setChat] = useState(initial);
   const state = useSyncExternalStore(chat.subscribe, chat.getState);
-  const [picker, setPicker] = useState<{ kind: PickerKind; filter: string; question?: string; isEverywhere?: boolean; conversation?: Conversation } | { kind: "models"; profile: Profile; task: string; models?: PickerItem[] } | { kind: "setup"; agent: Profile["agent"] } | { kind: "message"; message: Part }>();
+  const [picker, setPicker] = useState<{ kind: PickerKind; filter: string; question?: string; isEverywhere?: boolean; conversation?: Conversation; tasks?: Task[] } | { kind: "models"; profile: Profile; task: string; models?: PickerItem[] } | { kind: "setup"; agent: Profile["agent"] } | { kind: "message"; message: Part }>();
   const [isReviewing, setIsReviewing] = useState(false);
   const [showDetails, setShowDetails] = useState(false);
   const [login, setLogin] = useState<Account>();
@@ -123,7 +123,7 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
       if (!reply) return chat.notice("There is no reply to copy yet.");
       return codeBlocksOf(reply).length > 0 ? setPicker({ kind: "copy", filter: "" }) : copyReply(reply, "the last reply");
     }
-    if (command === "tasks") return state.tasks.length > 0 ? setPicker({ kind: "tasks", filter: "" }) : chat.notice("Nothing runs in the background.");
+    if (command === "tasks") return state.tasks.length > 0 ? setPicker({ kind: "tasks", filter: "", tasks: state.tasks }) : chat.notice("Nothing runs in the background.");
     if (command === "config" || command === "settings") return setPicker({ kind: "config", filter: "" });
     if (/^\/ask(\s|$)/.test(text)) {
       const [, name, question] = text.match(/^\/ask\s*(\S*)\s*([\s\S]*)$/)!;
@@ -162,7 +162,8 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
   }
 
   async function chooseModel(profile: Profile, task: string) {
-    setPicker({ kind: "models", profile, task });
+    const opened = { kind: "models" as const, profile, task };
+    setPicker(opened);
     const start = (model: string) => {
       const command = `/delegate ${profile.name} ${model}${task}`;
       if (task) chat.send(command);
@@ -176,15 +177,12 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
       { name: "Its own choice", description: `the model ${profile.name} starts with`, pick: () => start("") },
       ...models.map(({ name, description }) => ({ name, description: description ?? undefined, pick: () => start(`(${name.replace(/[()]/g, "")}) `) })),
     ];
-    // The user can have closed it while the agent opened.
-    setPicker((picker) => (picker?.kind === "models" && picker.profile === profile ? { ...picker, models: items } : picker));
+    // The user can have closed it while the agent opened, or opened it for another task.
+    setPicker((picker) => (picker === opened ? { ...picker, models: items } : picker));
   }
 
   function openRewind() {
-    if (isBusy) return chat.notice("Stop the reply with esc before going back.");
-    // It would go on to change the files that are taken back.
-    if (isDelegating) return chat.notice("Stop the delegated tasks with /tasks before going back.");
-    setPicker({ kind: "rewind", filter: "" });
+    if (chat.canGoBack()) setPicker({ kind: "rewind", filter: "" });
   }
 
   async function rewind(message: Part, what: { code: boolean; conversation: boolean }) {
@@ -454,11 +452,16 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
       }));
     }
     if (kind === "tasks") {
-      return state.tasks.map((task) => ({
-        name: `${task.author} · ${task.name}`,
-        description: [durationSince(task.startedAt), task.activity].filter(Boolean).join(" · "),
-        pick: () => chat.stopTask(task.id),
-      }));
+      // A task that ends stays in the list, so that no other one moves under the cursor just before the enter.
+      const tasks = (picker && "tasks" in picker && picker.tasks) || [];
+      return tasks.map(({ id, author, name }) => {
+        const task = state.tasks.find((other) => other.id === id);
+        return {
+          name: `${author} · ${name}`,
+          description: task ? [durationSince(task.startedAt), task.activity].filter(Boolean).join(" · ") : "done",
+          pick: () => task && chat.stopTask(id),
+        };
+      });
     }
     if (kind === "path") {
       return (Object.keys(AGENTS) as Profile["agent"][]).map((agent) => ({
@@ -531,6 +534,7 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
           const isOpen = conversation.id === chat.conversation.id;
           // The rest of the reply would be saved after the delete.
           if (isOpen && isWorking) return chat.notice("Stop the reply with esc before deleting this conversation.");
+          if (isOpen && isDelegating) return chat.notice("Stop the delegated tasks with /tasks before deleting this conversation.");
           deleteConversation(conversation.id);
           deleteSnapshots(conversation.id);
           if (isOpen) openConversation(createConversation(cwd, state.profile.name));
