@@ -5,6 +5,7 @@ import type { Account } from "./agents.ts";
 import { addProfile, createConversation, db, listProfiles, listRecentConversations } from "./db.ts";
 import type { Conversation } from "./db.ts";
 import { deleteOldSnapshots } from "./snapshots.ts";
+import { readSettings } from "./settings.ts";
 import { update } from "./update.ts";
 
 const USAGE = `fes                       start a conversation in this folder
@@ -108,8 +109,10 @@ if (!process.stdin.isTTY || !process.stdout.isTTY) {
 
 deleteOldSnapshots();
 const lastUsed = db.query<Conversation, []>("SELECT * FROM conversations ORDER BY id DESC LIMIT 1").get();
+// An agent that is no longer installed is not among the profiles.
+const startWith = profiles.find(({ name }) => name === readSettings().startWith)?.name ?? lastUsed?.profile ?? profiles[0].name;
 const conversation =
-  args[0] === "--continue" ? listRecentConversations(process.cwd())[0] : createConversation(process.cwd(), lastUsed?.profile ?? profiles[0].name);
+  args[0] === "--continue" ? listRecentConversations(process.cwd())[0] : createConversation(process.cwd(), startWith);
 if (!conversation) {
   console.error("No conversation in this folder yet.");
   process.exit(1);

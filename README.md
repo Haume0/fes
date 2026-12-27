@@ -166,7 +166,8 @@ An extra account has its own login and shares the rest with the installed agent:
 | `/btw what does this do?` | ask a quick question that stays out of the conversation |
 | `/use codex` | go straight to an agent or account |
 | `/resume`, `/clear` | open an earlier conversation in this folder, start a new one; in the list, `ctrl+a` shows all projects (Fes asks before it changes the folder) and `ctrl+d` twice deletes one |
-| `/config` | the settings of Fes, such as what a message does while an agent works |
+| `/copy` | copy the last reply, or one of the code blocks in it |
+| `/config` | the settings of Fes: what a message does while an agent works, notifications, and the agent Fes starts with |
 | `/cd ../website` | move the conversation and the agent to another folder; changes from before cannot be taken back after that |
 | `/rename checkout bug` | give the conversation a name for the `/resume` list |
 | `/account`, `/login` | add an account, log in to the current one again |
@@ -177,7 +178,7 @@ An extra account has its own login and shares the rest with the installed agent:
 
 You can keep typing while the agent works. Claude Code, Codex and OpenCode get your message right away and read it after the step they are on. Antigravity cannot do that, so there it waits until the reply is done, as `!` and most `/` commands always do. To let every message wait, set **Preferred follow-up** to `queue` in `/config`.
 
-When you are in another window, Fes sends a notification as soon as the agent is done or waits for your answer. In a terminal without notifications it rings the bell.
+When you are in another window, Fes sends a notification as soon as the agent is done or waits for your answer. In a terminal without notifications it rings the bell. You can turn this off in `/config`.
 
 ## Development
 

@@ -12,6 +12,7 @@ import type { ChatState, Part } from "../chat.ts";
 import { addProfile, createConversation, deleteConversation, listProfiles, listRecentConversations, moveConversation, renameConversation } from "../db.ts";
 import type { Conversation, Profile } from "../db.ts";
 import { readSettings, saveSettings } from "../settings.ts";
+import type { Settings } from "../settings.ts";
 import { deleteSnapshots, nameFiles } from "../snapshots.ts";
 import { Aside } from "./aside.tsx";
 import { Header } from "./header.tsx";
@@ -31,7 +32,7 @@ import { TranscriptPart } from "./transcript.tsx";
 // Fes commands that open a setting of the agent, by the category ACP gives it.
 const SETTING_COMMANDS = { model: "model", effort: "thought_level", permissions: "mode" };
 
-type PickerKind = "use" | "account" | "resume" | "path" | "rewind" | "config" | "ask" | "folder" | keyof typeof SETTING_COMMANDS;
+type PickerKind = "use" | "account" | "resume" | "path" | "rewind" | "config" | "ask" | "folder" | "copy" | keyof typeof SETTING_COMMANDS;
 type PickerItem = ListItem & { pick: () => void; remove?: () => void };
 
 const choicesOf = (option: SessionConfigOption | undefined): SessionConfigSelectOption[] =>
@@ -44,6 +45,14 @@ function settingName(options: SessionConfigOption[], category: string) {
   // Claude Code names its default model and effort just "Default"; only the description says what that is.
   return choice?.value === "default" && category !== "mode" ? choice.description : choice?.name;
 }
+
+const lastReply = (parts: Part[]) => parts.findLast(({ author, kind }) => kind === "text" && author !== "user")?.text.trim();
+// In a list the code is indented, which is not part of it.
+const codeBlocksOf = (reply: string) =>
+  [...reply.matchAll(/^([ \t]*)(`{3,}|~{3,})([^\n]*)\n([^]*?)\n[ \t]*\2[ \t]*$/gm)].map(([, indent, , language, code]) => ({
+    language: language!.trim(),
+    code: `\n${code}`.replaceAll(`\n${indent}`, "\n").slice(1),
+  }));
 
 export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) => void }) {
   const renderer = useRenderer();
@@ -106,6 +115,11 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
       return folder === cwd ? chat.notice("This conversation is already there.") : moveTo(folder, { ...chat.conversation, profile: state.profile.name });
     }
     if (command === "clear" || command === "new") return openConversation(createConversation(cwd, state.profile.name));
+    if (command === "copy") {
+      const reply = lastReply(state.parts);
+      if (!reply) return chat.notice("There is no reply to copy yet.");
+      return codeBlocksOf(reply).length > 0 ? setPicker({ kind: "copy", filter: "" }) : copyReply(reply, "the last reply");
+    }
     if (command === "config" || command === "settings") return setPicker({ kind: "config", filter: "" });
     if (/^\/ask(\s|$)/.test(text)) {
       const [, name, question] = text.match(/^\/ask\s*(\S*)\s*([\s\S]*)$/)!;
@@ -200,7 +214,7 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
   }, [renderer]);
 
   useEffect(() => {
-    if (!isAway.current || (isBusy && !request)) return;
+    if (!isAway.current || (isBusy && !request) || !readSettings().notifications) return;
     const news = request ? "is waiting for you" : state.connection === "failed" ? "stopped with an error" : "is done";
     // Other terminals at least get the bell, which most show on the tab or in the dock.
     if (!renderer.triggerNotification(`${state.asked ?? state.opened.name} ${news}`, `Fes · ${basename(cwd)}`)) writeSync(1, "\x07");
@@ -236,9 +250,11 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
   });
 
   function copy(text: string) {
-    if (process.platform === "darwin") Bun.spawn(["pbcopy"], { stdin: new Blob([text]) });
-    else renderer.copyToClipboardOSC52(text);
+    if (process.platform !== "darwin") return renderer.copyToClipboardOSC52(text);
+    Bun.spawn(["pbcopy"], { stdin: new Blob([text]) });
+    return true;
   }
+  const copyReply = (text: string, what: string) => chat.notice(copy(text) ? `Copied ${what}` : "This terminal does not let Fes copy.");
   // Fes takes over the mouse for scrolling, so selecting text has to copy it here.
   useSelectionHandler((selection) => {
     const text = selection.getSelectedText();
@@ -398,17 +414,39 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
         { name: "Move it here", description: cwd.replace(homedir(), "~"), pick: () => moveTo(cwd, conversation) },
       ];
     }
+    if (kind === "copy") {
+      const reply = lastReply(state.parts)!;
+      return [
+        { name: "Whole reply", description: reply.split("\n")[0], pick: () => copyReply(reply, "the last reply") },
+        ...codeBlocksOf(reply).map(({ language, code }) => {
+          const lines = code.split("\n").length;
+          return { name: code.trim().split("\n")[0]!, description: [language, `${lines} ${lines === 1 ? "line" : "lines"}`].filter(Boolean).join(" · "), pick: () => copyReply(code, "the code") };
+        }),
+      ];
+    }
     if (kind === "config") {
       const settings = readSettings();
       const isSteer = settings.followUp === "steer";
+      const change = (next: Partial<Settings>) => {
+        saveSettings({ ...settings, ...next });
+        setPicker({ kind: "config", filter: "" });
+      };
       return [
         {
           name: "Preferred follow-up",
           description: `${settings.followUp} · ${isSteer ? "a message reaches the agent while it works" : "a message waits until the reply is done"}`,
-          pick: () => {
-            saveSettings({ ...settings, followUp: isSteer ? "queue" : "steer" });
-            setPicker({ kind: "config", filter: "" });
-          },
+          pick: () => change({ followUp: isSteer ? "queue" : "steer" }),
+        },
+        {
+          name: "Notifications",
+          description: settings.notifications ? "on · when the agent is done or waits for you in another window" : "off",
+          pick: () => change({ notifications: !settings.notifications }),
+        },
+        {
+          name: "Start Fes with",
+          description: settings.startWith ?? "the agent you used last",
+          // Goes through the agents and then back to the last used.
+          pick: () => change({ startWith: profiles[profiles.findIndex(({ name }) => name === settings.startWith) + 1]?.name }),
         },
       ];
     }

@@ -23,6 +23,7 @@ const FES_COMMANDS = [
   { name: "permissions", description: "Choose what the agent may do without asking" },
   { name: "config", alias: "settings", description: "Change the settings of Fes" },
   { name: "diff", description: "Review the changes that are not committed" },
+  { name: "copy", description: "Copy the last reply, or the code in it" },
   { name: "rewind", alias: "undo", description: "Go back to an earlier message, with or without the code" },
   { name: "resume", alias: "continue", description: "Open or delete an earlier conversation in this folder" },
   { name: "cd", description: "Move this conversation to another folder, like /cd ../website" },

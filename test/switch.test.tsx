@@ -97,11 +97,12 @@ const api = Bun.serve({
       const tool = last.includes("tool_result") ? undefined : Object.entries(CLAUDE_TOOLS).find(([word]) => last.includes(word))?.[1];
       const message = { id: `msg_${requests.length}`, type: "message", role: "assistant", model: body.model, usage: { input_tokens: 1, output_tokens: 1 } };
       if (last.includes("SLOW-REPLY")) return slowReply(message);
+      const text = last.includes("CODE-REPLY") ? "Run this:\n\n```sh\nbun install\nbun test\n```\n\n1. Then:\n   ```py\n   if x:\n       y()\n   ```" : reply;
       if (!body.stream) return Response.json({ ...message, content: [{ type: "text", text: reply }], stop_reason: "end_turn", stop_sequence: null });
       return sse([
         { type: "message_start", message: { ...message, content: [], stop_reason: null, stop_sequence: null } },
         { type: "content_block_start", index: 0, content_block: tool ? { type: "tool_use", id: `toolu_${requests.length}`, name: tool.name, input: {} } : { type: "text", text: "" } },
-        { type: "content_block_delta", index: 0, delta: tool ? { type: "input_json_delta", partial_json: JSON.stringify(tool.input) } : { type: "text_delta", text: reply } },
+        { type: "content_block_delta", index: 0, delta: tool ? { type: "input_json_delta", partial_json: JSON.stringify(tool.input) } : { type: "text_delta", text } },
         { type: "content_block_stop", index: 0 },
         { type: "message_delta", delta: { stop_reason: tool ? "tool_use" : "end_turn", stop_sequence: null }, usage: { output_tokens: 1 } },
         { type: "message_stop" },
@@ -582,6 +583,19 @@ test("a notification comes when the agent waits or is done, but only in another 
   fes.tui.renderer.emit("focus");
   await fes.ask("thanks");
   expect(notifications).toHaveLength(2);
+
+  await fes.type("/config");
+  await fes.waitFor("on · when the agent is done");
+  fes.tui.mockInput.pressArrow("down");
+  fes.tui.mockInput.pressEnter();
+  await fes.waitFor("on · when the agent is done", true);
+  fes.tui.mockInput.pressEscape();
+  await fes.waitFor("enter to change", true);
+  fes.tui.renderer.emit("blur");
+  await fes.ask("hello again");
+  expect(notifications).toHaveLength(2);
+  const { readSettings, saveSettings } = await import("../src/settings.ts");
+  saveSettings({ ...readSettings(), notifications: true });
 }, 60_000);
 
 test("the changes can be reviewed while the agent works, without answering it", async () => {
@@ -1153,6 +1167,35 @@ test("a quick question is answered during the work and stays out of the conversa
     tui.mockInput.pressKey(" ");
     await waitFor("CODEX-WRITE", true);
   }
+}, 60_000);
+
+test("the last reply or the code in it can be copied", async () => {
+  const { tui, waitFor, type, ask } = await startFes();
+  const copied: string[] = [];
+  tui.renderer.copyToClipboardOSC52 = (text) => copied.push(text) > 0;
+  await type("/copy");
+  await waitFor("There is no reply to copy yet.");
+  await ask("hello");
+  await type("/copy");
+  await waitFor("Copied the last reply");
+  expect(copied.at(-1)).toMatch(/^reply \d+$/);
+
+  await type("CODE-REPLY please");
+  await waitFor("Then:");
+  await waitFor("Working", true);
+  await type("/copy");
+  expect(await waitFor("Whole reply")).toMatch(/bun install +sh · 2 lines[^]*if x: +py · 2 lines/);
+  tui.mockInput.pressArrow("down");
+  tui.mockInput.pressEnter();
+  await waitFor("Copied the code");
+  expect(copied.at(-1)).toBe("bun install\nbun test");
+  await type("/copy");
+  await waitFor("Whole reply");
+  tui.mockInput.pressArrow("down");
+  tui.mockInput.pressArrow("down");
+  tui.mockInput.pressEnter();
+  await waitFor("Whole reply", true);
+  expect(copied.at(-1)).toBe("if x:\n    y()");
 }, 60_000);
 
 test("a question to another agent waits for the reply and can be stopped", async () => {
