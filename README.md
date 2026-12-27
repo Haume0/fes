@@ -115,6 +115,16 @@ It answers in a second session that gets the messages of the conversation. It ca
 
 A command that Claude Code leaves running in the background, such as a server, is in `/tasks` as well. When it ends, Claude Code goes on by itself.
 
+## Sharing skills
+
+Your agents can use each other's skills, also those that Claude Code syncs from claude.ai. When Codex needs one that only Claude Code has, it asks Fes, and Fes asks you: this time, always in this folder, or not. If you answer late, the agent does not wait for it. It gets the skill as soon as you allow it.
+
+- `/skill` lists the skills of all agents. `/skill low-poly make a chest` gives the agent one right away, without a question.
+- An agent that was handed a task with `/delegate` can ask for skills too.
+- Nothing is copied. Fes reads the skill where it is, so a change to it counts at once.
+- A skill that needs a tool only its own agent has may not work completely in another one.
+- What you always allow is in `~/.fes/settings.json`, under `allowedSkills`.
+
 ## Reviewing changes
 
 Press `↓` to go through everything that is not committed, file by file, with the agent that changed it.
@@ -180,6 +190,7 @@ An extra account has its own login and shares the rest with the installed agent:
 | `/resume`, `/clear` | open an earlier conversation in this folder, start a new one; in the list, `ctrl+a` shows all projects (Fes asks before it changes the folder) and `ctrl+d` twice deletes one |
 | `/delegate codex fix the build` | hand a task to another agent, which works in the background |
 | `/tasks` | see or stop what runs in the background |
+| `/skill low-poly make a chest` | give the agent a skill of any agent; `/skill` lists them |
 | `/copy` | copy the last reply, or one of the code blocks in it |
 | `/config` | the settings of Fes: what a message does while an agent works, notifications, and the agent Fes starts with |
 | `/cd ../website` | move the conversation and the agent to another folder; changes from before cannot be taken back after that |

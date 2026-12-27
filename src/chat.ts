@@ -21,13 +21,14 @@ import type { BackgroundTask } from "./agents.ts";
 import { connectAgent, killTree, loginCommand, READ_ONLY_MODES, sharedMcpServers } from "./agents.ts";
 import { db, listLimits, listProfiles, saveLimits } from "./db.ts";
 import type { AgentSession, Conversation, Limits, Message, Profile, Turn } from "./db.ts";
-import { serveDelegateTool } from "./delegate.ts";
-import type { DelegateArguments } from "./delegate.ts";
 import { withHistory } from "./handoff.ts";
 import { imagesIn } from "./images.ts";
-import { readSettings } from "./settings.ts";
+import { readSettings, saveSettings } from "./settings.ts";
+import { findSkill, readSkill, skillsOfOthers } from "./skills.ts";
 import { nameFiles, takeSnapshot, undoTurns } from "./snapshots.ts";
 import type { Undo } from "./snapshots.ts";
+import { serveTools } from "./tools.ts";
+import type { DelegateArguments } from "./tools.ts";
 
 export type FileChange = { path: string; oldText: string; newText: string };
 export type Part = {
@@ -118,6 +119,11 @@ const DELEGATED = "Another coding agent hands you this task. It works in the sam
 // "/delegate codex write the tests" or "/delegate codex (GPT-5.5) write the tests"
 export const DELEGATE = /^\/delegate\s+(\S+)\s+(?:\(([^)]+)\)\s+)?([\s\S]+)$/;
 
+// "/skill low-poly make a chest", or only the name
+export const SKILL = /^\/skill\s+(\S+)\s*([\s\S]*)$/;
+// Codex waits 30 seconds for a tool and Claude Code 60, and every further wait costs the user a request.
+const SKILL_ANSWER_TIME = 25_000;
+
 // "/ask codex is this right?"
 const ASK = /^\/ask\s+(\S+)\s+([\s\S]+)$/;
 const isForAnother = (text: string) => text.startsWith("!") || ASK.test(text);
@@ -152,7 +158,12 @@ export class Chat {
   private isClosing = false;
   private lastRequestId = 0;
   private lastTaskId = 0;
-  private delegateTool = serveDelegateTool((args) => this.delegate(args));
+  private tools = serveTools({
+    skills: () => skillsOfOthers(this.conversation.cwd, this.state.opened.agent),
+    // After esc a call that was already on its way can still arrive.
+    useSkill: async (name) => (this.stopped ? "Your turn has ended." : this.useSkill(name, { name: this.state.opened.name })),
+    delegate: (args) => this.delegate(args),
+  });
   // The user asked for it in this turn with /delegate, so the tool needs no permission.
   private mayDelegate = false;
   // By the id of the task.
@@ -239,10 +250,8 @@ export class Chat {
       onUpdate: (update) => this.receive(update),
       onLimits: (pools) => this.receiveLimits(profile, pools),
       onPermission: (request) => {
-        const { title, name, rawInput } = request.toolCall;
-        const isDelegate = title === "fes: delegate" || (name === "call_mcp_tool" && (rawInput as { ServerName?: string }).ServerName === "fes");
         const allow = request.options.find(({ kind }) => kind === "allow_once");
-        if (this.mayDelegate && isDelegate && allow) return Promise.resolve({ outcome: { outcome: "selected", optionId: allow.optionId } });
+        if (allow && (usesTool(request, "skill") || (this.mayDelegate && usesTool(request, "delegate")))) return Promise.resolve({ outcome: { outcome: "selected", optionId: allow.optionId } });
         return new Promise((answer) => this.ask({ id: ++this.lastRequestId, kind: "permission", request, content: () => contentOf(request, this.state.parts), answer }));
       },
       onQuestion: (request) => new Promise((answer) => this.ask({ id: ++this.lastRequestId, kind: "question", request, answer })),
@@ -260,7 +269,7 @@ export class Chat {
 
     const setup: NewSessionRequest = {
       cwd: this.conversation.cwd,
-      mcpServers: [...(await sharedMcpServers(profile, this.conversation.cwd)), { type: "http", name: "fes", url: this.delegateTool.url, headers: [] }],
+      mcpServers: [...(await sharedMcpServers(profile, this.conversation.cwd)), this.tools.mcpServer],
       _meta: { claudeCode: { options: { promptSuggestions: false } } },
       systemPrompt: connection.capabilities?.sessionCapabilities?.systemPrompt ? RUNNING_IN_FES : undefined,
     };
@@ -328,7 +337,10 @@ export class Chat {
     this.set({ queue: queue.slice(count) });
     const messages = queue.slice(0, count);
     this.mayDelegate = messages.some((text) => DELEGATE.test(text));
-    const prompt = messages.map((text) => text.replace(DELEGATE, (_, name, model, task) => `Hand this to ${name} with the delegate tool of fes${model ? `, with the model ${model}` : ""}. Add what it has to know from our conversation: ${task}`));
+    const prompt = messages.map((text) => text.replace(DELEGATE, (_, name, model, task) => `Hand this to ${name} with the delegate tool of fes${model ? `, with the model ${model}` : ""}. Add what it has to know from our conversation: ${task}`).replace(SKILL, (command, name, request) => {
+      const skill = findSkill(this.conversation.cwd, name);
+      return skill ? `${readSkill(skill)}\n\n${request ? `Use this skill for: ${request}` : "Use this skill from here on."}` : command;
+    }));
     this.turn = this.runTurn({ author: "user", kind: "text", text: messages.join("\n\n") }, prompt.join("\n\n")).then(() => this.sendQueued());
   }
 
@@ -420,6 +432,48 @@ export class Chat {
     }
   }
 
+  // An agent wants a skill that another one has. Only the user can give it.
+  private async useSkill(name: string, asker: { name: string; task?: AskingTask; requests?: Set<AgentRequest>; later?: Promise<string>[] }) {
+    const { cwd } = this.conversation;
+    const skill = findSkill(cwd, name);
+    if (!skill) return `There is no skill ${name}. Call this tool without a name for the list.`;
+    if (readSettings().allowedSkills[cwd]?.includes(skill.name)) return readSkill(skill);
+
+    const answer = new Promise<boolean>((resolve) => {
+      const request = this.ask({
+        id: ++this.lastRequestId,
+        kind: "permission",
+        task: asker.task,
+        request: {
+          sessionId: this.sessionId,
+          toolCall: { toolCallId: "", title: `${asker.name} wants to use the skill ${skill.name} of ${skill.from}` },
+          options: [
+            { optionId: "once", name: "Yes", kind: "allow_once" },
+            { optionId: "always", name: "Yes, always in this folder", kind: "allow_always" },
+            { optionId: "no", name: "No", kind: "reject_once" },
+          ],
+        },
+        content: () => [{ type: "content", content: { type: "text", text: skill.description } }],
+        answer: ({ outcome }) => {
+          const choice = outcome.outcome === "selected" ? outcome.optionId : "no";
+          if (choice === "always") {
+            const settings = readSettings();
+            saveSettings({ ...settings, allowedSkills: { ...settings.allowedSkills, [cwd]: [...(settings.allowedSkills[cwd] ?? []), skill.name] } });
+          }
+          resolve(choice !== "no");
+        },
+      });
+      asker.requests?.add(request);
+    });
+    const result = answer.then((isAllowed) => (isAllowed ? readSkill(skill) : `The user does not want you to use the skill ${skill.name}. Go on without it.`));
+    const inTime = await Promise.race([result, Bun.sleep(SKILL_ANSWER_TIME)]);
+    if (inTime) return inTime;
+    // The one with a task has no conversation in which it could get a message.
+    if (asker.later) asker.later.push(result);
+    else void answer.then((isAllowed) => isAllowed && this.send(`/skill ${skill.name}`));
+    return "The user has not answered yet. Do not call this again: say in one sentence what you wait for and end your turn. The skill comes as a message when the user allows it.";
+  }
+
   // The opened agent hands a task to another one. The answer is for the agent, and comes as soon as the other one works.
   private async delegate({ agent: name, task, model }: DelegateArguments) {
     const profile = listProfiles().find((other) => other.name === name);
@@ -430,7 +484,13 @@ export class Chat {
     const id = `delegated-${++this.lastTaskId}`;
     const { stops } = this;
     const requests = new Set<AgentRequest>();
+    const later: Promise<string>[] = [];
+    let isStopped = false;
     let parts: Part[] = [];
+    const tools = serveTools({
+      skills: () => skillsOfOthers(cwd, profile.agent),
+      useSkill: async (skill) => (isStopped ? "The user stopped you." : this.useSkill(skill, { name, task: { id, author: name }, requests, later })),
+    });
     let connection: Awaited<ReturnType<typeof connectAgent>> | undefined;
     try {
       connection = await connectAgent(profile, {
@@ -442,13 +502,17 @@ export class Chat {
           this.set({ tasks: this.state.tasks.map((other) => (other.id === id ? { ...other, activity } : other)) });
         },
         onLimits: (pools) => this.receiveLimits(profile, pools),
-        onPermission: (request) => new Promise((answer) => requests.add(this.ask({ id: ++this.lastRequestId, kind: "permission", task: { id, author: name }, request, content: () => contentOf(request, parts), answer }))),
+        onPermission: (request) => {
+          const allow = request.options.find(({ kind }) => kind === "allow_once");
+          if (allow && usesTool(request, "skill")) return Promise.resolve({ outcome: { outcome: "selected", optionId: allow.optionId } });
+          return new Promise((answer) => requests.add(this.ask({ id: ++this.lastRequestId, kind: "permission", task: { id, author: name }, request, content: () => contentOf(request, parts), answer })));
+        },
         onQuestion: (request) => new Promise((answer) => requests.add(this.ask({ id: ++this.lastRequestId, kind: "question", task: { id, author: name }, request, answer }))),
       });
       const { agent } = connection;
       const { sessionId, configOptions } = await agent.request(methods.agent.session.new, {
         cwd,
-        mcpServers: await sharedMcpServers(profile, cwd),
+        mcpServers: [...(await sharedMcpServers(profile, cwd)), tools.mcpServer],
         _meta: { claudeCode: { options: { promptSuggestions: false } } },
       });
       await askBeforeEdits(agent, sessionId, profile, configOptions ?? []);
@@ -463,7 +527,6 @@ export class Chat {
       if (images.length > 0 && !connection.capabilities?.promptCapabilities?.image) this.notice(`${name} cannot see images.`);
       if (this.isClosing || this.stops !== stops) throw new Error("The user stopped it.");
 
-      let isStopped = false;
       const { close } = connection;
       const end = async (result: string) => {
         for (const request of requests) this.set({ requests: this.state.requests.filter((other) => other !== request) });
@@ -472,6 +535,7 @@ export class Chat {
         this.set({ tasks: this.state.tasks.filter((other) => other.id !== id) });
         this.sendQueued();
         await close();
+        tools.stop();
         this.delegated.delete(id);
       };
       const title = task.split("\n")[0]!;
@@ -483,7 +547,15 @@ export class Chat {
         for (const request of requests) cancel(request);
       };
       this.set({ tasks: [...this.state.tasks, { id, author: name, name: title, startedAt: Date.now(), isDelegated: true }] });
-      const ended = agent.request(methods.agent.session.prompt, { sessionId, prompt: [{ type: "text", text: `${DELEGATED}\n\n${task}` }, ...images] }).then(
+      const work = async () => {
+        await agent.request(methods.agent.session.prompt, { sessionId, prompt: [{ type: "text", text: `${DELEGATED}\n\n${task}` }, ...images] });
+        // It ended its turn to wait for the answer of the user.
+        for (const answer of later) {
+          const text = await answer;
+          if (!isStopped) await agent.request(methods.agent.session.prompt, { sessionId, prompt: [{ type: "text", text }] });
+        }
+      };
+      const ended = work().then(
         () => end(isStopped ? `The user stopped ${name}: ${title}` : `${name} is done: ${title}`),
         (error) => end(`${name} failed: ${errorText(error)}`),
       );
@@ -491,6 +563,7 @@ export class Chat {
       return `${name} works on it now, in the background. Its report comes as a message when it is done. Tell the user in one sentence and end your turn, or go on with something else that does not touch its files.`;
     } catch (error) {
       await connection?.close();
+      tools.stop();
       return `Not started. ${errorText(error)}`;
     }
   }
@@ -799,7 +872,10 @@ export class Chat {
   }
 
   stop() {
-    if (!this.state.turnStartedAt) return;
+    // A delegated task goes on, so its question stays.
+    const requests = this.state.requests.filter((request) => !isOfTask(request));
+    // The question about a skill can outlast the turn.
+    if (!this.state.turnStartedAt) return requests.forEach(cancel);
     this.stopped = true;
     this.stops++;
     if (this.shell) return killTree(this.shell);
@@ -808,8 +884,7 @@ export class Chat {
     void this.connection?.agent.notify(methods.agent.session.cancel, { sessionId: this.sessionId });
     // Claude Code tells when a turn that it started by itself has ended. If not, the user must still get on.
     if (this.endOwnTurn) setTimeout(this.endOwnTurn, 5000);
-    // A delegated task goes on, so its question stays.
-    for (const request of this.state.requests) if (!isOfTask(request)) cancel(request);
+    requests.forEach(cancel);
   }
 
   async setOption(configId: string, value: string) {
@@ -960,7 +1035,7 @@ export class Chat {
     await Promise.race([Promise.all([this.turn, this.answering, ...delegated.map(({ ended }) => ended)]), Bun.sleep(3000)]);
     await this.switching;
     await this.connection?.close();
-    this.delegateTool.stop();
+    this.tools.stop();
     if (this.finished.length > 0) this.takeReports();
     this.save();
   }
@@ -1151,6 +1226,12 @@ async function askBeforeEdits(agent: Agent, sessionId: string, profile: Profile,
   const mode = options.find(({ category }) => category === "mode");
   if (profile.agent !== "codex" || mode?.currentValue !== "read-only") return;
   await agent.request(methods.agent.session.setConfigOption, { sessionId, configId: mode.id, value: "read-only" });
+}
+
+// Whether the agent asks for a tool of Fes. Antigravity calls all of them through one of its own.
+function usesTool({ toolCall: { title, name, rawInput } }: RequestPermissionRequest, tool: string) {
+  const { ServerName, ToolName } = (rawInput ?? {}) as { ServerName?: string; ToolName?: string };
+  return title === `fes: ${tool}` || (name === "call_mcp_tool" && ServerName === "fes" && ToolName === tool);
 }
 
 const isOfTask = (request: AgentRequest) => "task" in request && request.task !== undefined;

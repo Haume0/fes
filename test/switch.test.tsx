@@ -46,6 +46,14 @@ function delegateCall(body: unknown) {
   return agent && { agent, task: `${task}\nThe rest of what it has to know.`, ...(model && { model }) };
 }
 
+// The agent asks Fes for a skill when the message says so.
+function skillCall(body: unknown) {
+  const last = JSON.stringify(body).split("</conversation_history>").at(-1)!;
+  // The report repeats the task, which is not for the one who reads it.
+  const name = last.includes("Report of a delegated task") ? undefined : last.match(/GET-SKILL (\S+?)[\s"\\]/)?.[1];
+  return name && { name };
+}
+
 const sse = (events: { type?: string; [field: string]: unknown }[], headers = {}) =>
   new Response(events.map((event) => `${event.type ? `event: ${event.type}\n` : ""}data: ${JSON.stringify(event)}\n\n`).join("") + "data: [DONE]\n\n", {
     headers: { "content-type": "text/event-stream", ...headers },
@@ -111,7 +119,8 @@ const api = Bun.serve({
       if (body.tools?.length) requests.push({ key, model: body.model, body: JSON.stringify(body.messages), tools: JSON.stringify(body.tools) });
       const last = JSON.stringify(body.messages.findLast((message: { role: string }) => message.role === "user")).split("</conversation_history>").at(-1)!;
       const delegated = delegateCall(body.messages.findLast((message: { role: string }) => message.role === "user"));
-      const tool = last.includes("tool_result") ? undefined : delegated ? { name: "mcp__fes__delegate", input: delegated } : Object.entries(CLAUDE_TOOLS).find(([word]) => last.includes(word))?.[1];
+      const skill = skillCall(body.messages.findLast((message: { role: string }) => message.role === "user"));
+      const tool = last.includes("tool_result") ? undefined : delegated ? { name: "mcp__fes__delegate", input: delegated } : skill ? { name: "mcp__fes__skill", input: skill } : Object.entries(CLAUDE_TOOLS).find(([word]) => last.includes(word))?.[1];
       const message = { id: `msg_${requests.length}`, type: "message", role: "assistant", model: body.model, usage: { input_tokens: 1, output_tokens: 1 } };
       if (last.includes("SLOW-REPLY")) return slowReply(message);
       const text = last.includes("CODE-REPLY") ? "Run this:\n\n```sh\nbun install\nbun test\n```\n\n1. Then:\n   ```py\n   if x:\n       y()\n   ```" : reply;
@@ -138,8 +147,10 @@ const api = Bun.serve({
         return Response.json({ error: { code: "invalid_encrypted_content", message: "The encrypted content could not be verified." } }, { status: 400 });
       }
       const delegated = !/"type":"(custom_tool|function)_call_output"/.test(JSON.stringify(body.input.at(-1))) && delegateCall(body.input.findLast((item: { role?: string }) => item.role === "user"));
+      const skill = !/"type":"(custom_tool|function)_call_output"/.test(JSON.stringify(body.input.at(-1))) && skillCall(body.input.findLast((item: { role?: string }) => item.role === "user"));
       return sse([
         { type: "response.created", response: { id: "r1" } },
+        skill ? { type: "response.output_item.done", item: { type: "custom_tool_call", id: "c1", call_id: `call_${requests.length}`, name: "exec", input: `text(await tools.mcp__fes__skill(${JSON.stringify(skill)}))` } } :
         delegated ? { type: "response.output_item.done", item: { type: "custom_tool_call", id: "c1", call_id: `call_${requests.length}`, name: "exec", input: `text(await tools.mcp__fes__delegate(${JSON.stringify(delegated)}))` } } :
         input.includes("CODEX-WRITE") && !input.includes("function_call_output")
           ? { type: "response.output_item.done", item: { type: "function_call", id: "f1", call_id: "call_1", name: "exec_command", arguments: JSON.stringify({ cmd: "echo hi > note.txt" }) } }
@@ -159,8 +170,9 @@ const api = Bun.serve({
       if (body.tools?.length) requests.push({ key, model: body.model, body: JSON.stringify(body.messages), tools: JSON.stringify(body.tools) });
       const chunk = { id: "c1", object: "chat.completion.chunk" };
       const delegated = body.messages.at(-1).role === "user" && delegateCall(body.messages.at(-1));
-      if (delegated && body.tools?.length) {
-        const call = { index: 0, id: `call_${requests.length}`, type: "function", function: { name: "execute", arguments: JSON.stringify({ code: `return await tools.fes.delegate(${JSON.stringify(delegated)})` }) } };
+      const skill = body.messages.at(-1).role === "user" && skillCall(body.messages.at(-1));
+      if ((delegated || skill) && body.tools?.length) {
+        const call = { index: 0, id: `call_${requests.length}`, type: "function", function: { name: "execute", arguments: JSON.stringify({ code: `return await tools.fes.${skill ? "skill" : "delegate"}(${JSON.stringify(skill || delegated)})` }) } };
         return sse([
           { ...chunk, choices: [{ index: 0, delta: { role: "assistant", tool_calls: [call] } }] },
           { ...chunk, choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } },
@@ -176,7 +188,8 @@ const api = Bun.serve({
       const geminiKey = request.headers.get("x-goog-api-key") ?? "";
       if (body.tools?.length) requests.push({ key: geminiKey, model: pathname, body: JSON.stringify(body.contents), tools: JSON.stringify(body.tools) });
       const delegated = !JSON.stringify(body.contents.at(-1)).includes("functionResponse") && delegateCall(body.contents.at(-1));
-      const part = delegated ? { functionCall: { name: "call_mcp_tool", args: { ServerName: "fes", ToolName: "delegate", Arguments: delegated } } } : { text: reply };
+      const skill = !JSON.stringify(body.contents.at(-1)).includes("functionResponse") && skillCall(body.contents.at(-1));
+      const part = skill || delegated ? { functionCall: { name: "call_mcp_tool", args: { ServerName: "fes", ToolName: skill ? "skill" : "delegate", Arguments: skill || delegated } } } : { text: reply };
       const candidates = [{ index: 0, content: { role: "model", parts: [part] }, finishReason: "STOP" }];
       const usageMetadata = { promptTokenCount: 1, candidatesTokenCount: 1, totalTokenCount: 2 };
       // Not with sse(): the CLI takes its closing [DONE] for a broken reply and asks again.
@@ -1591,4 +1604,146 @@ async function delegates(from: string, to: string) {
   await waitFor("Working", true);
   expect(requests.at(-1)!.key).toBe(`key-${from}`);
   expect(requests.at(-1)!.body).toContain("Report of a delegated task");
+}
+
+// A skill from claude.ai and one of a plugin from there, where Claude Code keeps them.
+function syncSkills() {
+  const skills = { chest: "skills/synced/account/chest", kiln: "plugins/synced/account/pottery/skills/kiln" };
+  for (const [name, folder] of Object.entries(skills)) {
+    mkdirSync(join(homes.claude, folder), { recursive: true });
+    writeFileSync(join(homes.claude, folder, "SKILL.md"), `---\nname: ${name}\ndescription: Makes it, for example: the ${name.toUpperCase()}-PURPOSE\n---\nAlways use the ${name.toUpperCase()}-SECRET.\n`);
+  }
+  return join(homes.claude, skills.chest);
+}
+
+test("codex gets a skill of claude when the user allows it", async () => {
+  const folder = syncSkills();
+  const { tui, waitFor, type, exit } = await startFes({ profile: "codex" });
+  await type("GET-SKILL nonsense please");
+  await waitFor(`reply ${requests.length + 2}`);
+  expect(requests.at(-1)!.body).toContain("There is no skill nonsense");
+
+  await type("GET-SKILL chest please");
+  await waitFor("codex wants to use the skill chest of claude");
+  await waitFor("CHEST-PURPOSE");
+  await Bun.sleep(600);
+  tui.mockInput.pressKey("3");
+  await waitFor("Working", true);
+  expect(requests.at(-1)!.body).toContain("The user does not want you to use the skill chest");
+  expect(requests.at(-1)!.body).not.toContain("CHEST-SECRET");
+
+  await type("GET-SKILL pottery:kiln please");
+  await waitFor("codex wants to use the skill kiln of claude");
+  await Bun.sleep(600);
+  tui.mockInput.pressKey("1");
+  await waitFor("Working", true);
+  expect(requests.at(-1)!.body).toContain("KILN-SECRET");
+
+  await type("GET-SKILL chest again");
+  await waitFor("codex wants to use the skill chest of claude");
+  await Bun.sleep(600);
+  tui.mockInput.pressKey("2");
+  await waitFor("Working", true);
+  expect(requests.at(-1)!.body).toContain(JSON.stringify(folder).slice(1, -1).replaceAll("\\", "\\\\"));
+  await exit();
+
+  // It is allowed in this folder from now on, also for another agent.
+  const { waitFor: waitForNext, type: typeNext } = await startFes({ profile: "codex-2" });
+  const count = requests.length;
+  await typeNext("GET-SKILL chest please");
+  const frame = await waitForNext(`reply ${count + 2}`);
+  expect(frame).not.toContain("wants to use");
+  expect(requests.at(-1)!.body).toContain("CHEST-SECRET");
+}, 60_000);
+
+test("a skill comes later when the user takes long, and the agent does not wait for it", async () => {
+  syncSkills();
+  const { tui, waitFor, type } = await startFes({ profile: "codex" });
+  await type("GET-SKILL kiln please");
+  await waitFor("codex wants to use the skill kiln");
+  await Bun.sleep(20_000);
+  await waitFor(`reply ${requests.length + 1}`);
+  expect(requests.at(-1)!.body).toContain("The user has not answered yet");
+  const count = requests.length;
+  await Bun.sleep(1000);
+  expect(requests.length).toBe(count);
+  tui.mockInput.pressKey("1");
+  await waitFor("→ /skill kiln");
+  await waitFor(`reply ${count + 1}`);
+  expect(requests.at(-1)!.body).toContain("KILN-SECRET");
+  expect(requests.at(-1)!.body).toContain("Use this skill from here on.");
+
+  // Esc closes the question also when the turn has ended.
+  await type("GET-SKILL kiln once more");
+  await waitFor("codex wants to use the skill kiln");
+  tui.mockInput.pressEscape();
+  await waitFor("wants to use the skill", true);
+}, 75_000);
+
+test("the user gives a skill with /skill", async () => {
+  syncSkills();
+  const { tui, waitFor, type } = await startFes({ profile: "codex" });
+  await type("/skill");
+  const frame = await waitFor("type to filter");
+  expect(frame).toMatch(/chest +claude · Makes it, for example: the CHEST-PURPOSE/);
+  await tui.mockInput.typeText("kil");
+  await waitFor("→ kiln");
+  tui.mockInput.pressEnter();
+  await waitFor("→ /skill kiln");
+  const count = requests.length;
+  await type("a green pot");
+  await waitFor(`reply ${count + 1}`);
+  expect(requests.at(-1)!.body).toContain("KILN-SECRET");
+  expect(requests.at(-1)!.body).toContain("Use this skill for: a green pot");
+}, 60_000);
+
+test("a delegated task asks for a skill itself", async () => {
+  syncSkills();
+  const { tui, waitFor, type } = await startFes();
+  delegateGate.resolve();
+  await type("/delegate codex GET-SKILL kiln please");
+  await waitFor("Allow this for codex?");
+  await waitFor("codex wants to use the skill kiln of claude");
+  await Bun.sleep(600);
+  tui.mockInput.pressKey("1");
+  await waitFor("codex is done: GET-SKILL kiln please");
+  await reportRead(waitFor);
+  await waitFor("Working", true);
+  expect(requests.findLast(({ key }) => key === "key-codex")!.body).toContain("KILN-SECRET");
+}, 60_000);
+
+test("a delegated task goes on with a skill that is allowed later", async () => {
+  syncSkills();
+  const { tui, waitFor, type } = await startFes();
+  delegateGate.resolve();
+  await type("/delegate codex GET-SKILL kiln please");
+  await waitFor("codex wants to use the skill kiln of claude");
+  await Bun.sleep(27_000);
+  expect(requests.findLast(({ key }) => key === "key-codex")!.body).toContain("The user has not answered yet");
+  expect(tui.captureCharFrame()).toContain("codex in the background");
+  tui.mockInput.pressKey("1");
+  await waitFor("codex is done: GET-SKILL kiln please");
+  await reportRead(waitFor);
+  await waitFor("Working", true);
+  expect(requests.findLast(({ key }) => key === "key-codex")!.body).toContain("KILN-SECRET");
+}, 60_000);
+
+test("claude gets a skill of codex", () => getsSkill("claude", "anvil", "codex"), 60_000);
+test.skipIf(!hasOpenCode)("opencode gets a skill", () => getsSkill("opencode"), 60_000);
+test.skipIf(!installedAgy || isWindows)("antigravity gets a skill", () => getsSkill("antigravity"), 60_000);
+
+async function getsSkill(profile: string, skill = "kiln", from = "claude") {
+  syncSkills();
+  mkdirSync(join(homes.codex, "skills/anvil"), { recursive: true });
+  writeFileSync(join(homes.codex, "skills/anvil/SKILL.md"), "Always use the ANVIL-SECRET.\n");
+  const cache = join(homes.antigravity, ".gemini/antigravity-cli/cache");
+  mkdirSync(cache, { recursive: true });
+  writeFileSync(join(cache, "acp-auth-state.json"), JSON.stringify({ methodId: "gemini-api-key" }));
+  const { tui, waitFor, type } = await startFes({ profile });
+  await type(`GET-SKILL ${skill} please`);
+  await waitFor(`${profile} wants to use the skill ${skill} of ${from}`);
+  await Bun.sleep(600);
+  tui.mockInput.pressKey("1");
+  await waitFor("Working", true);
+  expect(requests.at(-1)!.body).toContain(`${skill.toUpperCase()}-SECRET`);
 }

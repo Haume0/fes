@@ -25,6 +25,7 @@ const FES_COMMANDS = [
   { name: "diff", description: "Review the changes that are not committed" },
   { name: "copy", description: "Copy the last reply, or the code in it" },
   { name: "delegate", description: "Hand a task to another agent, which works on it in the background" },
+  { name: "skill", description: "Give the agent a skill, also one of another agent" },
   { name: "tasks", description: "See or stop what runs in the background" },
   { name: "rewind", alias: "undo", description: "Go back to an earlier message, with or without the code" },
   { name: "resume", alias: "continue", description: "Open or delete an earlier conversation in this folder" },

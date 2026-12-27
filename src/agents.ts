@@ -125,7 +125,7 @@ export async function installAdapter(agent: keyof typeof ADAPTERS, onDownload: (
 }
 
 // Agents whose login lives in a folder of its own, which is what makes a second account possible.
-const ACCOUNTS = {
+export const ACCOUNTS = {
   claude: {
     login: ["--cli", "auth", "login"],
     homeVariable: "CLAUDE_CONFIG_DIR",

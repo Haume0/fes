@@ -7,12 +7,13 @@ import { basename } from "node:path";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { AGENTS, findProgram, installAdapter, loginCommand, READ_ONLY_MODES, typedPath } from "../agents.ts";
 import type { Account } from "../agents.ts";
-import { Chat, DELEGATE } from "../chat.ts";
+import { Chat, DELEGATE, SKILL } from "../chat.ts";
 import type { ChatState, Part, Task } from "../chat.ts";
 import { addProfile, createConversation, deleteConversation, listProfiles, listRecentConversations, moveConversation, renameConversation } from "../db.ts";
 import type { Conversation, Profile } from "../db.ts";
 import { readSettings, saveSettings } from "../settings.ts";
 import type { Settings } from "../settings.ts";
+import { findSkill, listSkills } from "../skills.ts";
 import { deleteSnapshots, nameFiles } from "../snapshots.ts";
 import { Aside } from "./aside.tsx";
 import { Header } from "./header.tsx";
@@ -32,7 +33,7 @@ import { TranscriptPart } from "./transcript.tsx";
 // Fes commands that open a setting of the agent, by the category ACP gives it.
 const SETTING_COMMANDS = { model: "model", effort: "thought_level", permissions: "mode" };
 
-type PickerKind = "use" | "account" | "resume" | "path" | "rewind" | "config" | "ask" | "delegate" | "tasks" | "folder" | "copy" | keyof typeof SETTING_COMMANDS;
+type PickerKind = "use" | "account" | "resume" | "path" | "rewind" | "config" | "ask" | "delegate" | "skill" | "tasks" | "folder" | "copy" | keyof typeof SETTING_COMMANDS;
 type PickerItem = ListItem & { pick: () => void; remove?: () => void };
 
 const choicesOf = (option: SessionConfigOption | undefined): SessionConfigSelectOption[] =>
@@ -141,6 +142,10 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
       const profile = profiles.find((profile) => profile.name === other);
       if (profile) return void chooseModel(profile, rest);
       return setPicker({ kind: "delegate", filter: "", question: text.slice(9).trim() });
+    }
+    if (command === "skill") {
+      const [, name = "", request = ""] = text.match(SKILL) ?? [];
+      return findSkill(cwd, name) ? chat.send(text) : setPicker({ kind: "skill", filter: name, question: request });
     }
     if (command === "btw") {
       const question = text.slice(4).trim();
@@ -449,6 +454,14 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
         description: describeLimits(state.limits[profile.name], profile.name === state.opened.name),
         markColor: color.agent(profile.name),
         pick: () => void chooseModel(profile, task),
+      }));
+    }
+    if (kind === "skill") {
+      const request = picker && "question" in picker ? (picker.question ?? "") : "";
+      return listSkills(cwd).map(({ name, description, from }) => ({
+        name,
+        description: `${from} · ${description.replaceAll("\n", " ")}`,
+        pick: () => writeInput(`/skill ${name} ${request}`),
       }));
     }
     if (kind === "tasks") {
