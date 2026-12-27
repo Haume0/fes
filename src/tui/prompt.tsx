@@ -1,12 +1,13 @@
 import type { PasteEvent, TextareaRenderable } from "@opentui/core";
 import { flushSync, useKeyboard, useRenderer } from "@opentui/react";
 import { basename } from "node:path";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode, RefObject } from "react";
 import type { Chat, ChatState } from "../chat.ts";
 import { listPrompts } from "../db.ts";
 import { listFiles } from "../files.ts";
 import { clipboardImage, imagePaths, saveImage } from "../images.ts";
+import { listSkills } from "../skills.ts";
 import { List } from "./list.tsx";
 import type { ListItem } from "./list.tsx";
 import { useTheme } from "./theme.tsx";
@@ -37,7 +38,7 @@ const FES_COMMANDS = [
 ];
 
 const SHORTCUTS = [
-  ["/", "commands"],
+  ["/", "commands, and skills anywhere in a message"],
   ["@", "file paths"],
   ["!", "run a shell command"],
   ["ctrl+v", "paste an image"],
@@ -93,11 +94,17 @@ export function Prompt({
     if (isMentioning) void listFiles(cwd).then(setFiles);
   }, [isMentioning, cwd]);
 
-  const menu = !isActive || (draft && draft === dismissedAt) ? [] : command !== undefined ? commandMenu(command) : isMentioning ? fileMenu(mention) : [];
+  // "/low" anywhere in the message, or "claude@low" for the skills of one agent.
+  const [, typed = "", from, skillFilter = ""] = beforeCursor.match(/(?:^|\s)((?:\/|(claude|codex|opencode|antigravity|\.agents)@)([^\s/]*))$/) ?? [];
+  const isNaming = typed !== "";
+  const skills = useMemo(() => (isNaming ? listSkills(cwd) : []), [isNaming, cwd]);
+
+  const menu =
+    !isActive || (draft && draft === dismissedAt) ? [] : command !== undefined ? [...commandMenu(command), ...skillMenu()] : isMentioning ? fileMenu(mention) : isNaming ? skillMenu() : [];
   const pendingCommand = state.commands.find(({ name, input }) => input && draft === `/${name} `);
 
   function commandMenu(filter: string): MenuItem[] {
-    const known = [...FES_COMMANDS, ...state.commands.filter(({ name }) => !FES_COMMANDS.some((command) => command.name === name))];
+    const known = [...FES_COMMANDS, ...state.commands.filter(({ name }) => !FES_COMMANDS.some((command) => command.name === name) && !skills.some((skill) => skill.name === name.split(":").at(-1)))];
     const rank = ({ name, alias }: { name: string; alias?: string }) =>
       name === filter ? 0 : name.startsWith(filter) ? 1 : alias?.startsWith(filter) ? 2 : name.includes(filter) ? 3 : 4;
     return known
@@ -109,6 +116,24 @@ export function Prompt({
         pick: () => submit(`/${command.name}`),
         complete: () => setInput(`/${command.name} `),
       }));
+  }
+
+  function skillMenu(): MenuItem[] {
+    // Written out in full, so the enter sends the message.
+    if (skills.some(({ mention }) => mention === typed)) return [];
+    // "lowpoly" finds low-poly.
+    const plain = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+    const position = ({ name }: { name: string }) => plain(name).indexOf(plain(skillFilter));
+    return skills
+      .filter((skill) => (!from || skill.from === from) && position(skill) >= 0)
+      .sort((a, b) => Math.sign(position(a)) - Math.sign(position(b)))
+      .map(({ name, mention, from, description }) => {
+        const insert = () => {
+          for (const _ of typed) input.current!.deleteCharBackward();
+          input.current!.insertText(`${mention} `);
+        };
+        return { name, description: `${from} · ${description}`, pick: insert, complete: insert };
+      });
   }
 
   function fileMenu(filter: string): MenuItem[] {
@@ -268,7 +293,7 @@ export function Prompt({
       </box>
       {menu.length > 0 ? (
         <box paddingBottom={1} flexShrink={0}>
-          <List key={command ?? mention} maxRows={8} items={menu} onPick={(index) => menu[index]!.pick()} onComplete={(index) => menu[index]!.complete()} />
+          <List key={command ?? mention ?? typed} maxRows={8} items={menu} onPick={(index) => menu[index]!.pick()} onComplete={(index) => menu[index]!.complete()} />
         </box>
       ) : draft.startsWith("!") ? (
         <text fg={color.faint} height={2} wrapMode="none" truncate>

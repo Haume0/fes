@@ -4,7 +4,8 @@ import { basename, dirname, join } from "node:path";
 import { ACCOUNTS } from "./agents.ts";
 import type { Profile } from "./db.ts";
 
-export type Skill = { name: string; description: string; from: Profile["agent"] | ".agents"; folder: string };
+// The mention is how the user names it in a message, such as claude@low-poly.
+export type Skill = { name: string; mention: string; description: string; from: Profile["agent"] | ".agents"; folder: string };
 
 // Of the installed agent and its plugins. "synced" is what Claude Code gets from claude.ai.
 const INSTALLED = ["skills/*/SKILL.md", "skills/synced/*/*/SKILL.md", "plugins/synced/*/*/skills/*/SKILL.md", "plugins/cache/*/*/*/skills/*/SKILL.md"];
@@ -13,7 +14,7 @@ const INSTALLED = ["skills/*/SKILL.md", "skills/synced/*/*/SKILL.md", "plugins/s
 export function listSkills(cwd: string): Skill[] {
   const places: [Skill["from"], string, string[]][] = [
     ["claude", ACCOUNTS.claude.installedHome, INSTALLED],
-    ["codex", ACCOUNTS.codex.installedHome, INSTALLED],
+    ["codex", ACCOUNTS.codex.installedHome, [...INSTALLED, "skills/.system/*/SKILL.md"]],
     ["opencode", join(process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config"), "opencode"), ["skill/*/SKILL.md", "skills/*/SKILL.md"]],
     ["antigravity", join(homedir(), ".gemini/config"), ["skills/*/SKILL.md"]],
     [".agents", join(homedir(), ".agents"), ["skills/*/SKILL.md"]],
@@ -30,7 +31,8 @@ export function listSkills(cwd: string): Skill[] {
     for (const file of files.sort((a, b) => statSync(a).mtimeMs - statSync(b).mtimeMs)) {
       const folder = dirname(file);
       const { name = basename(folder), description = "" } = readHeader(readFileSync(file, "utf8"));
-      skills.set(name, { name, description, from, folder });
+      const mention = `${from}@${name}`;
+      skills.set(mention, { name, mention, description, from, folder });
     }
   }
   return [...skills.values()].sort((a, b) => a.name.localeCompare(b.name));
@@ -49,10 +51,23 @@ function readHeader(text: string): { name?: string; description?: string } {
 }
 
 // What the agent does not have itself. All but Claude Code also read the .agents folders.
-export const skillsOfOthers = (cwd: string, agent: Profile["agent"]) => listSkills(cwd).filter(({ from }) => from !== agent && (from !== ".agents" || agent === "claude"));
+export function skillsOfOthers(cwd: string, agent: Profile["agent"]) {
+  const skills = listSkills(cwd);
+  const own = skills.filter(({ from }) => from === agent || (from === ".agents" && agent !== "claude")).map(({ name }) => name);
+  // The ones Codex comes with, such as imagegen, need its own tools, so only the user can choose them for another agent.
+  return skills.filter(({ name, folder }) => !own.includes(name) && !folder.includes(".system"));
+}
 
 // Agents write the skill of a plugin as plugin:skill.
-export const findSkill = (cwd: string, name: string) => listSkills(cwd).find((skill) => skill.name === name || skill.name === name.split(":").at(-1));
+export const findSkill = (cwd: string, name: string) => listSkills(cwd).find((skill) => [skill.mention, skill.name].includes(name) || skill.name === name.split(":").at(-1));
+
+export function mentionedSkills(cwd: string, text: string) {
+  const mentions = text.match(/(?<![^\s("'])(?:claude|codex|opencode|antigravity|\.agents)@[^\s,;:!?()"'’]+/g)?.map((mention) => mention.replace(/\.+$/, ""));
+  return mentions ? listSkills(cwd).filter(({ mention }) => mentions.includes(mention)) : [];
+}
+
+// They come after the message, because agents only recognize a command at its very start.
+export const withSkills = (text: string, skills: Skill[]) => (skills.length > 0 ? [text, "Use these skills for it:", ...skills.map(readSkill)].join("\n\n") : text);
 
 export const readSkill = ({ name, folder }: Skill) =>
   `This is the skill ${name}. It is in the folder ${folder}, and the paths in it are relative to that folder.\n\n${readFileSync(join(folder, "SKILL.md"), "utf8")}`;

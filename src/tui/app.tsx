@@ -7,7 +7,7 @@ import { basename } from "node:path";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { AGENTS, findProgram, installAdapter, loginCommand, READ_ONLY_MODES, typedPath } from "../agents.ts";
 import type { Account } from "../agents.ts";
-import { Chat, DELEGATE, SKILL } from "../chat.ts";
+import { Chat, DELEGATE } from "../chat.ts";
 import type { ChatState, Part, Task } from "../chat.ts";
 import { addProfile, createConversation, deleteConversation, listProfiles, listRecentConversations, moveConversation, renameConversation } from "../db.ts";
 import type { Conversation, Profile } from "../db.ts";
@@ -144,8 +144,9 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
       return setPicker({ kind: "delegate", filter: "", question: text.slice(9).trim() });
     }
     if (command === "skill") {
-      const [, name = "", request = ""] = text.match(SKILL) ?? [];
-      return findSkill(cwd, name) ? chat.send(text) : setPicker({ kind: "skill", filter: name, question: request });
+      const [, name = "", request = ""] = text.match(/^\/skill\s+(\S+)\s*([\s\S]*)$/) ?? [];
+      const skill = findSkill(cwd, name);
+      return skill ? chat.send(`${skill.mention} ${request}`.trim()) : setPicker({ kind: "skill", filter: name, question: request });
     }
     if (command === "btw") {
       const question = text.slice(4).trim();
@@ -458,10 +459,10 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
     }
     if (kind === "skill") {
       const request = picker && "question" in picker ? (picker.question ?? "") : "";
-      return listSkills(cwd).map(({ name, description, from }) => ({
+      return listSkills(cwd).map(({ name, mention, description, from }) => ({
         name,
         description: `${from} · ${description.replaceAll("\n", " ")}`,
-        pick: () => writeInput(`/skill ${name} ${request}`),
+        pick: () => writeInput(`${mention} ${request}`),
       }));
     }
     if (kind === "tasks") {

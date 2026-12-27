@@ -42,7 +42,7 @@ let delegateGate = Promise.withResolvers<void>();
 // The opened agent does what "/delegate" tells it.
 function delegateCall(body: unknown) {
   const last = JSON.stringify(body).split("</conversation_history>").at(-1)!;
-  const [, agent, model, task] = last.match(/Hand this to (\S+) with the delegate tool of fes(?:, with the model (.+?))?\. Add what it has to know from our conversation: ([^"\\]+)/) ?? [];
+  const [, agent, model, task] = last.match(/Hand this to (\S+) with the delegate tool of fes(?:, with the model (.+?))?\.(?: It gets [^.]+\.)? Add what it has to know from our conversation: ([^"\\]+)/) ?? [];
   return agent && { agent, task: `${task}\nThe rest of what it has to know.`, ...(model && { model }) };
 }
 
@@ -1668,10 +1668,9 @@ test("a skill comes later when the user takes long, and the agent does not wait 
   await Bun.sleep(1000);
   expect(requests.length).toBe(count);
   tui.mockInput.pressKey("1");
-  await waitFor("→ /skill kiln");
+  await waitFor("→ claude@kiln");
   await waitFor(`reply ${count + 1}`);
   expect(requests.at(-1)!.body).toContain("KILN-SECRET");
-  expect(requests.at(-1)!.body).toContain("Use this skill from here on.");
 
   // Esc closes the question also when the turn has ended.
   await type("GET-SKILL kiln once more");
@@ -1689,12 +1688,72 @@ test("the user gives a skill with /skill", async () => {
   await tui.mockInput.typeText("kil");
   await waitFor("→ kiln");
   tui.mockInput.pressEnter();
-  await waitFor("→ /skill kiln");
+  await waitFor("→ claude@kiln");
   const count = requests.length;
   await type("a green pot");
   await waitFor(`reply ${count + 1}`);
   expect(requests.at(-1)!.body).toContain("KILN-SECRET");
-  expect(requests.at(-1)!.body).toContain("Use this skill for: a green pot");
+  expect(requests.at(-1)!.body).toContain("claude@kiln a green pot");
+}, 60_000);
+
+test("skills are named anywhere in a message", async () => {
+  syncSkills();
+  mkdirSync(join(homes.codex, "skills/.system/imagegen"), { recursive: true });
+  writeFileSync(join(homes.codex, "skills/.system/imagegen/SKILL.md"), "---\nname: imagegen\ndescription: Draws\n---\nIMAGEGEN-SECRET\n");
+  const { tui, waitFor, type } = await startFes({ profile: "opencode" });
+  await tui.mockInput.typeText("use /ches");
+  await waitFor("→ chest  claude · Makes it");
+  tui.mockInput.pressEnter();
+  await waitFor("→ use claude@chest");
+  await tui.mockInput.typeText("and codex@");
+  const frame = await waitFor("→ imagegen");
+  expect(frame).not.toContain("kiln ");
+  tui.mockInput.pressTab();
+  await waitFor("→ use claude@chest and codex@imagegen");
+  await type("for a pot");
+  await waitFor("Working", true);
+  await waitFor(`reply ${requests.length}`);
+  const { body } = requests.at(-1)!;
+  expect(body).toContain("use claude@chest and codex@imagegen for a pot");
+  expect(body).toContain("CHEST-SECRET");
+  expect(body).toContain("IMAGEGEN-SECRET");
+  expect(body).not.toContain("KILN-SECRET");
+
+  // Written by hand it needs no menu, and at the end of a message the enter sends it.
+  await type("now (claude@kiln), me@claude.ai, claude@nothing and /usr/bin with claude@kiln");
+  await waitFor(`reply ${requests.length + 1}`);
+  await waitFor("Working", true);
+  expect(requests.at(-1)!.body).toContain("KILN-SECRET");
+  expect(requests.at(-1)!.body.split("KILN-SECRET").length).toBe(2);
+}, 60_000);
+
+test("a skill that is named while the agent works reaches it", async () => {
+  syncSkills();
+  const { waitFor, type } = await startFes();
+  await type("WAIT-A-BIT");
+  await waitFor("Working");
+  await Bun.sleep(1500);
+  await type("with claude@kiln");
+  await waitFor("→ with claude@kiln");
+  await waitFor("Working", true);
+  expect(requests.at(-1)!.body).toMatch(/WAIT-A-BIT[^]*KILN-SECRET/);
+}, 60_000);
+
+test("another agent gets the skills that are named in its task or question", async () => {
+  syncSkills();
+  const { waitFor, type } = await startFes();
+  delegateGate.resolve();
+  await type("/delegate codex paint it with claude@kiln please");
+  await waitFor("codex is done:");
+  await reportRead(waitFor);
+  await waitFor("Working", true);
+  expect(requests.findLast(({ key }) => key === "key-codex")!.body).toContain("KILN-SECRET");
+
+  await type("/ask codex is claude@chest good?");
+  await waitFor("→ /ask codex");
+  await waitFor(`reply ${requests.length + 1}`);
+  await waitFor("Working", true);
+  expect(requests.findLast(({ key }) => key === "key-codex")!.body).toContain("CHEST-SECRET");
 }, 60_000);
 
 test("a delegated task asks for a skill itself", async () => {

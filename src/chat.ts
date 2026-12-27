@@ -24,7 +24,8 @@ import type { AgentSession, Conversation, Limits, Message, Profile, Turn } from 
 import { withHistory } from "./handoff.ts";
 import { imagesIn } from "./images.ts";
 import { readSettings, saveSettings } from "./settings.ts";
-import { findSkill, readSkill, skillsOfOthers } from "./skills.ts";
+import { findSkill, mentionedSkills, readSkill, skillsOfOthers, withSkills } from "./skills.ts";
+import type { Skill } from "./skills.ts";
 import { nameFiles, takeSnapshot, undoTurns } from "./snapshots.ts";
 import type { Undo } from "./snapshots.ts";
 import { serveTools } from "./tools.ts";
@@ -119,8 +120,6 @@ const DELEGATED = "Another coding agent hands you this task. It works in the sam
 // "/delegate codex write the tests" or "/delegate codex (GPT-5.5) write the tests"
 export const DELEGATE = /^\/delegate\s+(\S+)\s+(?:\(([^)]+)\)\s+)?([\s\S]+)$/;
 
-// "/skill low-poly make a chest", or only the name
-export const SKILL = /^\/skill\s+(\S+)\s*([\s\S]*)$/;
 // Codex waits 30 seconds for a tool and Claude Code 60, and every further wait costs the user a request.
 const SKILL_ANSWER_TIME = 25_000;
 
@@ -166,6 +165,8 @@ export class Chat {
   });
   // The user asked for it in this turn with /delegate, so the tool needs no permission.
   private mayDelegate = false;
+  // The ones the user named in a task, which the other agent gets without a question.
+  private skillsOfTask: Skill[] = [];
   // By the id of the task.
   private delegated = new Map<string, { stop: () => void; ended: Promise<void> }>();
   private finished: { parts: Part[]; result: string; isStopped: boolean }[] = [];
@@ -337,10 +338,13 @@ export class Chat {
     this.set({ queue: queue.slice(count) });
     const messages = queue.slice(0, count);
     this.mayDelegate = messages.some((text) => DELEGATE.test(text));
-    const prompt = messages.map((text) => text.replace(DELEGATE, (_, name, model, task) => `Hand this to ${name} with the delegate tool of fes${model ? `, with the model ${model}` : ""}. Add what it has to know from our conversation: ${task}`).replace(SKILL, (command, name, request) => {
-      const skill = findSkill(this.conversation.cwd, name);
-      return skill ? `${readSkill(skill)}\n\n${request ? `Use this skill for: ${request}` : "Use this skill from here on."}` : command;
-    }));
+    const { cwd } = this.conversation;
+    this.skillsOfTask = messages.filter((text) => DELEGATE.test(text)).flatMap((text) => mentionedSkills(cwd, text));
+    const prompt = messages.map((text) => {
+      const [command, name, model, task] = text.match(DELEGATE) ?? [];
+      if (!command) return withSkills(text, mentionedSkills(cwd, text));
+      return `Hand this to ${name} with the delegate tool of fes${model ? `, with the model ${model}` : ""}.${this.skillsOfTask.length > 0 ? " It gets the skills that are named in it." : ""} Add what it has to know from our conversation: ${task}`;
+    });
     this.turn = this.runTurn({ author: "user", kind: "text", text: messages.join("\n\n") }, prompt.join("\n\n")).then(() => this.sendQueued());
   }
 
@@ -350,7 +354,7 @@ export class Chat {
     const response = await this.connection?.agent
       .request<{ outcome: string }>("_session/steering", {
         sessionId: this.sessionId,
-        prompt: [{ type: "text", text }, ...images],
+        prompt: [{ type: "text", text: withSkills(text, mentionedSkills(this.conversation.cwd, text)) }, ...images],
         // Otherwise a reply that just ended would be followed by one that Fes does not wait for.
         _meta: { steering: { idleBehavior: "promptRequired" } },
       })
@@ -393,7 +397,7 @@ export class Chat {
       if (!this.stopped) {
         this.asking = reader;
         const history = db.query<Message, [number, number]>("SELECT * FROM messages WHERE conversation_id = ? AND id < ? ORDER BY id").all(this.conversation.id, promptId);
-        const message = withHistory(history, `${ASKED}\n\n${question}`);
+        const message = withHistory(history, `${ASKED}\n\n${withSkills(question!, mentionedSkills(this.conversation.cwd, question!))}`);
         const images = imagesIn(message);
         if (images.length > 0 && !reader.capabilities?.promptCapabilities?.image) this.notice(`${profile.name} cannot see images.`);
         const { stopReason } = await reader.agent.request(methods.agent.session.prompt, { sessionId: reader.sessionId, prompt: [{ type: "text", text: message }, ...images] });
@@ -470,7 +474,7 @@ export class Chat {
     if (inTime) return inTime;
     // The one with a task has no conversation in which it could get a message.
     if (asker.later) asker.later.push(result);
-    else void answer.then((isAllowed) => isAllowed && this.send(`/skill ${skill.name}`));
+    else void answer.then((isAllowed) => isAllowed && this.send(skill.mention));
     return "The user has not answered yet. Do not call this again: say in one sentence what you wait for and end your turn. The skill comes as a message when the user allows it.";
   }
 
@@ -482,6 +486,7 @@ export class Chat {
     if (this.stopped || !(this.promptId ?? this.endOwnTurn)) return "Not started, because your turn has ended.";
     const { cwd } = this.conversation;
     const id = `delegated-${++this.lastTaskId}`;
+    const skills = this.mayDelegate ? this.skillsOfTask : [];
     const { stops } = this;
     const requests = new Set<AgentRequest>();
     const later: Promise<string>[] = [];
@@ -548,7 +553,7 @@ export class Chat {
       };
       this.set({ tasks: [...this.state.tasks, { id, author: name, name: title, startedAt: Date.now(), isDelegated: true }] });
       const work = async () => {
-        await agent.request(methods.agent.session.prompt, { sessionId, prompt: [{ type: "text", text: `${DELEGATED}\n\n${task}` }, ...images] });
+        await agent.request(methods.agent.session.prompt, { sessionId, prompt: [{ type: "text", text: withSkills(`${DELEGATED}\n\n${task}`, skills) }, ...images] });
         // It ended its turn to wait for the answer of the user.
         for (const answer of later) {
           const text = await answer;
@@ -704,7 +709,7 @@ export class Chat {
       // Also what the agent has written so far of a reply that is not done.
       this.write();
       const history = db.query<Message, [number]>("SELECT * FROM messages WHERE conversation_id = ? ORDER BY id").all(this.conversation.id);
-      const message = withHistory(history, `${ASKED_ASIDE}\n\n${question}`);
+      const message = withHistory(history, `${ASKED_ASIDE}\n\n${withSkills(question, mentionedSkills(this.conversation.cwd, question))}`);
       await agent.request(methods.agent.session.prompt, { sessionId, prompt: [{ type: "text", text: message }, ...imagesIn(message)] });
     } finally {
       // The answer does not wait for its end, but leaving Fes does.
