@@ -122,6 +122,7 @@ export const TranscriptPart = memo(function TranscriptPart({
         </text>
         <text flexShrink={1} fg={color.text}>
           <strong>{part.text}</strong>
+          {part.isSteer && <span fg={color.faint}>{"\n"}sent right away (steer)</span>}
         </text>
       </box>
     );

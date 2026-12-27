@@ -35,6 +35,7 @@ export type Part = {
   text: string;
   toolCallId?: string;
   messageId?: string;
+  isSteer?: boolean;
   status?: "running" | "done" | "failed";
   changes?: FileChange[];
   output?: string;
@@ -283,7 +284,7 @@ export class Chat {
       return this.sendQueued();
     }
 
-    const part: Part = { author: "user", kind: "text", text };
+    const part: Part = { author: "user", kind: "text", text, isSteer: true };
     this.addPart(part);
     this.write();
     // From here on it is a turn of its own, so that the user can also go back to this message.

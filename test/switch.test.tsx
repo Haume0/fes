@@ -986,6 +986,7 @@ test("a message sent while an agent works steers it, or waits when the user pref
   await waitFor("The first ha");
   await type("also say KIWI");
   const steered = await waitFor("→ also say KIWI");
+  expect(steered).toMatch(/→ also say KIWI\s+sent right away \(steer\)/);
   expect(steered).not.toContain("(next)");
   await waitFor("The first half and the rest.");
   await waitFor("Working", true);
