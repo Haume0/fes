@@ -1,6 +1,7 @@
 import type { SessionConfigOption, SessionConfigSelectOption } from "@agentclientprotocol/sdk/unstable";
 import type { ScrollBoxRenderable, TextareaRenderable } from "@opentui/core";
 import { flushSync, useKeyboard, useRenderer, useSelectionHandler, useTerminalDimensions } from "@opentui/react";
+import { execFile } from "node:child_process";
 import { existsSync, realpathSync, statSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename } from "node:path";
@@ -78,6 +79,7 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
 
   const [profiles, setProfiles] = useState(listProfiles);
   const { cwd } = chat.conversation;
+  const [branch, setBranch] = useState("");
   const request = state.requests[0];
   const isWorking = state.turnStartedAt !== undefined;
   const isBusy = isWorking || state.queue.length > 0;
@@ -85,6 +87,9 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
   const isDelegating = state.tasks.some((task) => task.isDelegated);
   const mode = settingName(state.options, "mode");
   const model = [settingName(state.options, "model"), settingName(state.options, "thought_level")].filter(Boolean).join(" · ");
+  const { usage } = state;
+  const details = [model, usage && usage.size > 0 && `${Math.round((usage.used / usage.size) * 100)}% context`].filter(Boolean).join(" · ");
+  const editedFiles = new Set(state.parts.flatMap((part) => (part.status === "done" ? (part.changes ?? []).map((change) => change.path) : []))).size;
   const session = state.connection === "open" ? model : state.connection === "opening" ? "opening…" : "not connected";
 
   function openConversation(conversation: Conversation) {
@@ -256,6 +261,22 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
     const timer = setTimeout(() => setPressed(undefined), 2000);
     return () => clearTimeout(timer);
   }, [pressed]);
+
+  // A command in chat or another terminal may have switched branches.
+  useEffect(() => {
+    let current = true;
+    const refresh = () => {
+      execFile("git", ["branch", "--show-current"], { cwd, windowsHide: true }, (error, output) => {
+        if (current) setBranch(error ? "" : output.trim());
+      });
+    };
+    refresh();
+    renderer.on("focus", refresh);
+    return () => {
+      current = false;
+      renderer.off("focus", refresh);
+    };
+  }, [cwd, isBusy, renderer]);
 
   // Stays false in a terminal that does not report its focus, and then there are no notifications.
   const isAway = useRef(false);
@@ -453,24 +474,27 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
           flushSync(() => setPressed(pressed === "tab" ? undefined : "tab"));
         }}
       >
-        <box visible={inChat} flexDirection="column" flexShrink={0} paddingBottom={1}>
-          <box flexDirection="row" height={1} justifyContent="space-between" columnGap={2}>
-            <text fg={color.text} flexShrink={0}>
-              <span fg={color.agent(state.profile.name)}>⬢</span> {nameOf(state.profile.name)}
+        <box visible={inChat} flexDirection="column" flexShrink={0}>
+          <box flexDirection="row" height={1} justifyContent="space-between" columnGap={1}>
+            <text fg={color.agent(state.profile.name)} flexShrink={0}>
+              ⬢
             </text>
             <text fg={color.muted} flexGrow={1} flexShrink={1} wrapMode="none" truncate>
-              {describeSession(state)}
-            </text>
-            <text fg={color.faint} flexShrink={0}>
+              {details}
               {shownWindows(state.limits[state.profile.name]).map(({ name, usedPercent }, index) => (
                 <span key={name} fg={color.faint}>
-                  {index > 0 && " · "}
+                  {(details || index > 0) && " · "}
                   <span fg={usedPercent >= 90 ? color.accent : color.faint}>
                     {name} {Math.round(usedPercent)}%
                   </span>
                 </span>
               ))}
             </text>
+            {editedFiles > 0 && (
+              <text fg={color.muted} flexShrink={0}>
+                {editedFiles} {editedFiles === 1 ? "file" : "files"} edited (ctrl+x)
+              </text>
+            )}
           </box>
           <box flexDirection="row" height={1} justifyContent="space-between" columnGap={2}>
             <text fg={color.faint} flexShrink={0}>
@@ -492,7 +516,7 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
               </text>
             )}
             <text fg={color.faint} flexShrink={1} wrapMode="none" truncate>
-              {cwd.replace(homedir(), "~")}
+              {basename(cwd) || cwd}{branch && ` · ${branch}`}
             </text>
           </box>
         </box>
@@ -680,6 +704,43 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
   }
 }
 
+function EffortSlider({ items, onClose }: { items: PickerItem[]; onClose: () => void }) {
+  const { color } = useTheme();
+  const { width } = useTerminalDimensions();
+  const [selected, setSelected] = useState(() => Math.max(0, items.findIndex((item) => item.isCurrent)));
+  const index = Math.min(selected, items.length - 1);
+  const gap = Math.max(0, Math.min(6, Math.floor((width - 10 - items.length) / Math.max(1, items.length - 1))));
+  const item = items[index]!;
+
+  useKeyboard((key) => {
+    // Flush before a fast Enter so it confirms the new level.
+    if (key.name === "left") flushSync(() => setSelected(Math.max(0, index - 1)));
+    else if (key.name === "right") flushSync(() => setSelected(Math.min(items.length - 1, index + 1)));
+    else if (key.name === "return" && !key.shift && !key.meta) {
+      onClose();
+      if (!item.isCurrent) item.pick();
+    } else return;
+    key.preventDefault();
+  });
+
+  return (
+    <box flexDirection="column" border borderColor={color.muted} paddingX={1} flexShrink={0}>
+      <text fg={color.text}>
+        <strong>effort · {item.name}</strong>
+        <span fg={color.faint}>  ← → · enter · esc</span>
+      </text>
+      <box flexDirection="row">
+        {items.map((level, i) => (
+          <text key={level.name} fg={i <= index ? color.accent : color.faint} {...onClick(() => setSelected(i))}>
+            {i > 0 ? "─".repeat(gap) : ""}{i === index ? "●" : "○"}
+          </text>
+        ))}
+      </box>
+      {item.description && <text fg={color.muted}>{item.description}</text>}
+    </box>
+  );
+}
+
 function Picker({
   title,
   initialFilter,
@@ -710,6 +771,8 @@ function Picker({
       onEverywhere();
     }
   });
+
+  if (title === "effort" && items.length > 0 && !initialFilter) return <EffortSlider items={items} onClose={onClose} />;
 
   return (
     <box flexDirection="column" border borderColor={color.muted} paddingX={1} flexShrink={0}>
@@ -853,15 +916,4 @@ function Status({ state, chat, cwd, showTodos }: { state: ChatState; chat: Chat;
       ))}
     </box>
   );
-}
-
-function describeSession({ options, usage, parts }: ChatState) {
-  const editedFiles = new Set(parts.flatMap((part) => (part.status === "done" ? (part.changes ?? []).map((change) => change.path) : []))).size;
-  const facts = [
-    settingName(options, "model"),
-    settingName(options, "thought_level"),
-    usage && usage.size > 0 && `${Math.round((usage.used / usage.size) * 100)}% context`,
-    editedFiles > 0 && `${editedFiles} ${editedFiles === 1 ? "file" : "files"} edited (ctrl+x)`,
-  ];
-  return facts.filter(Boolean).join(" · ");
 }
