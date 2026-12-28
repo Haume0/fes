@@ -165,7 +165,7 @@ const api = Bun.serve({
         skill ? { type: "response.output_item.done", item: { type: "custom_tool_call", id: "c1", call_id: `call_${requests.length}`, name: "exec", input: `text(await tools.mcp__fes__skill(${JSON.stringify(skill)}))` } } :
         delegated ? { type: "response.output_item.done", item: { type: "custom_tool_call", id: "c1", call_id: `call_${requests.length}`, name: "exec", input: `text(await tools.mcp__fes__delegate(${JSON.stringify(delegated)}))` } } :
         input.includes("CODEX-LIVE") && !input.includes("function_call_output")
-          ? { type: "response.output_item.done", item: { type: "function_call", id: "f1", call_id: "call_1", name: "exec_command", arguments: JSON.stringify({ cmd: "echo FIRST-LINE; sleep 4; echo LAST-LINE" }) } } :
+          ? { type: "response.output_item.done", item: { type: "function_call", id: "f1", call_id: "call_1", name: "exec_command", arguments: JSON.stringify({ cmd: `echo FIRST-LINE; sleep ${input.includes("LEAVE-IT") ? 40 : 4}; echo LAST-LINE`, ...(input.includes("LEAVE-IT") && { yield_time_ms: 1000 }) }) } } :
         input.includes("CODEX-WRITE") && !input.includes("function_call_output")
           ? { type: "response.output_item.done", item: { type: "function_call", id: "f1", call_id: "call_1", name: "exec_command", arguments: JSON.stringify({ cmd: "echo hi > note.txt" }) } }
           : { type: "response.output_item.done", item: { type: "message", role: "assistant", id: "m1", content: [{ type: "output_text", text: reply }] } },
@@ -1002,6 +1002,23 @@ test("a running command of claude moves to the background", async () => {
   await waitFor("│ TICK");
   tui.mockInput.pressKey("x");
   await waitFor("in the background", true);
+}, 60_000);
+
+test("a command that codex leaves running is in the list", async () => {
+  const { tui, waitFor, type } = await startFes({ profile: "codex" });
+  await type("CODEX-LIVE LEAVE-IT please");
+  await waitFor("Allow this?");
+  await Bun.sleep(600);
+  tui.mockInput.pressKey("1");
+  await waitFor("codex in the background");
+  expect(await waitFor("esc to stop", true)).toContain("· echo FIRST-LINE");
+  tui.mockInput.pressArrow("down");
+  await waitFor("→ codex · echo");
+  tui.mockInput.pressEnter();
+  await waitFor("│ FIRST-LINE");
+  tui.mockInput.pressKey("x");
+  await waitFor("in the background", true);
+  await waitFor("ended");
 }, 60_000);
 
 test("conversations are deleted one after the other without a pause", async () => {
@@ -1982,7 +1999,7 @@ test("a turn that claude starts by itself can be stopped, and is taken back duri
   await type("/ask codex SLOW-ANSWER");
   await waitFor("codex is answering");
   // Stands in for what claude changes meanwhile.
-  await waitFor("/tasks", true);
+  await waitFor("in the background", true);
   writeFileSync(join(cwd, "note.txt"), "by claude\n");
   await waitFor("codex is answering", true);
   await waitFor("esc to stop", true);

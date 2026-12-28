@@ -83,7 +83,8 @@ export function List({
               </text>
             )}
             <text
-              width={description ? nameWidth : undefined}
+              width={description ? nameWidth - 2 : undefined}
+              marginRight={description ? 2 : 0}
               flexShrink={description ? 0 : 1}
               fg={isSelected ? color.text : color.muted}
               wrapMode="none"

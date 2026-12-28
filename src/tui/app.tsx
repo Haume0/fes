@@ -401,6 +401,7 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
         <TaskDetails
           task={picker.task}
           running={state.tasks.find(({ id }) => id === picker.task.id)}
+          received={state.parts.findLast(({ toolCallId }) => toolCallId === picker.task.id)?.output}
           onStop={() => chat.stopTask(picker.task.id)}
           onBack={() => setPicker({ kind: "tasks", filter: "", tasks: picker.tasks })}
         />

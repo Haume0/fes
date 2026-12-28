@@ -1436,6 +1436,9 @@ function withTool(parts: Part[], update: ToolCall | ToolCallUpdate, author: stri
       if (source) images.add(source);
     }
   }
+  // The turn does not wait for a command that Codex leaves running, and its end must not mark it as failed.
+  const air = (update._meta?.jetbrains as { air?: { asyncTasks?: { backgrounded?: boolean } } } | undefined)?.air;
+  if (air?.asyncTasks?.backgrounded && part.status === "running") part.status = "done";
   // Codex sends the output of a command while it runs, and not again at the end.
   const live = (update._meta?.terminal_output_delta as { data?: unknown } | undefined)?.data;
   if (typeof live === "string") part.output = Bun.stripANSI(`${part.output ?? ""}${live}`).replaceAll("\r\n", "\n").slice(-SHELL_OUTPUT_LIMIT);

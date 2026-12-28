@@ -8,11 +8,13 @@ import { durationSince } from "./transcript.tsx";
 
 const OUTPUT_BYTES = 32 * 1024;
 
-// One task of /tasks. The running one is undefined when it has ended.
-export function TaskDetails({ task, running, onStop, onBack }: { task: Task; running: Task | undefined; onStop: () => void; onBack: () => void }) {
+// One task of /tasks. The running one is undefined when it has ended. Claude writes the output into a file, and Codex
+// sends it, which is what was received.
+export function TaskDetails({ task, running, received, onStop, onBack }: { task: Task; running: Task | undefined; received: string | undefined; onStop: () => void; onBack: () => void }) {
   const { color } = useTheme();
   const { height } = useTerminalDimensions();
-  const [output, setOutput] = useState("");
+  const [written, setOutput] = useState("");
+  const output = written || received?.trimEnd() || "";
   const [runtime, setRuntime] = useState(() => durationSince(task.startedAt));
   const isRunning = running !== undefined;
   // It can be known only after the task started.

@@ -166,6 +166,9 @@ function profileEnv({ name, agent }: Profile) {
     CLAUDE_CODE_EXECUTABLE: findProgram("claude") ?? undefined,
     CODEX_PATH: findProgram("codex") ?? undefined,
     BUN_BE_BUN: agent === "claude" || agent === "codex" ? "1" : undefined,
+    // With the background tasks on (see clientCapabilities), codex-acp also asks the model for a next message after
+    // every turn. Fes does not show it, and it would use the limits of the account.
+    CODEX_ACP_PROMPT_SUGGESTIONS: "false",
   };
   // A profile named just like its agent is the installed agent with its own login. Its home variable stays
   // as it is: setting it, even to the default path, makes Claude Code look for another login.
@@ -328,8 +331,9 @@ export async function connectAgent(
         elicitation: { form: {} },
         // Claude's tokens are counted from its own messages, which also tell them while it thinks.
         session: { cursors: {}, ...(profile.agent === "codex" && { tokenUsage: {} }) },
-        // Makes the adapter tell what runs in the background. In Codex the same switch takes away the own answer to a question.
-        ...(profile.agent === "claude" && { _meta: { jetbrains: { air: { version: 1, capabilities: ["asyncTasks"] } } } }),
+        // Makes the adapters tell what runs in the background. In Codex the same switch takes away the output of a command
+        // while it runs, unless it is asked for.
+        ...((profile.agent === "claude" || profile.agent === "codex") && { _meta: { terminal_output_delta: true, jetbrains: { air: { version: 1, capabilities: ["asyncTasks"] } } } }),
       },
     });
     // Not part of ACP yet, but the agents that can do it agree on this name.
