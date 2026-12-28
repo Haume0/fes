@@ -51,7 +51,7 @@ export type Part = {
   saved?: { id: number; text: string; images?: Part["images"] };
 };
 // A question of /btw and its answer, which are only shown and never become part of the conversation.
-export type Aside = { author: string; question: string; answer: string; isAnswering: boolean; isError?: boolean };
+export type Aside = { author: string; question: string; answer: string; isAnswering: boolean; isError?: boolean; isCommand?: boolean };
 
 // What goes on in the background: a task delegated to another agent, or a command that the agent left running.
 export type Task = { id: string; author: string; name: string; startedAt: number; activity?: string; isDelegated: boolean };
@@ -128,6 +128,12 @@ const SKILL_ANSWER_TIME = 25_000;
 // "/ask codex is this right?"
 const ASK = /^\/ask\s+(\S+)\s+([\s\S]+)$/;
 const isForAnother = (text: string) => text.startsWith("!") || ASK.test(text);
+// Match only the adapter's own forms. A similarly named skill can start real work.
+function isSessionCommand(agent: Profile["agent"], text: string) {
+  const command = text.trimEnd();
+  if (agent === "claude") return /^\/(status|usage|context|plugin +list|compact|mcp( +(reconnect|enable|disable)( +\S+)?)?)$/.test(command);
+  return agent === "codex" && /^\/(status|skills|compact|mcp( +reconnect)?)$/.test(command);
+}
 
 type Agent = Awaited<ReturnType<typeof connectAgent>>["agent"];
 const REPORTED = "Report of a delegated task:";
@@ -149,6 +155,7 @@ export class Chat {
   private asking: Awaited<ReturnType<Chat["openReader"]>> | undefined;
   // The session that answers a /btw, until the user closes the answer.
   private aside: ReturnType<Chat["openReader"]> | undefined;
+  private commandReply: ((chunk: ContentChunk) => void) | undefined;
   private answering: Promise<void> = Promise.resolve();
   private savedParts = 0;
   // Whether the agent's own session contains every saved message.
@@ -232,6 +239,25 @@ export class Chat {
     this.set({ profile });
     db.query("UPDATE conversations SET profile = ? WHERE id = ?").run(profile.name, this.conversation.id);
     if (hasNewLogin || this.state.opened.name !== profile.name) this.start(profile);
+  }
+
+  logout() {
+    const { profile, opened, connection, turnStartedAt, queue, tasks } = this.state;
+    if (turnStartedAt || queue.length || tasks.some(({ author }) => author === profile.name)) return this.notice("Wait for the account to finish its work before signing out.");
+    if (connection !== "open" || profile.name !== opened.name || !this.connection) return this.notice("Open the account before signing out.");
+    // Logout belongs to the account, never to a conversation or its prompt queue.
+    this.set({ turnStartedAt: Date.now() });
+    this.turn = this.connection.agent.request(methods.agent.logout, {}).then(
+      () => {
+        db.query("DELETE FROM limits WHERE profile = ?").run(profile.name);
+        this.set({ usage: undefined, limits: listLimits() });
+        this.notice(`Signed out of ${nameOf(profile.name)}. Use /login to sign in again.`);
+      },
+      (error) => this.showError(error),
+    ).finally(() => {
+      this.set({ turnStartedAt: undefined });
+      this.sendQueued();
+    });
   }
 
   private start(profile: Profile) {
@@ -344,7 +370,14 @@ export class Chat {
     }
     if (opened.name !== profile.name || connection !== "open") return;
 
-    const nextOther = queue.findIndex(({ text }) => isForAnother(text));
+    // Session commands need the active session, but must never share a prompt with a user message.
+    if (isSessionCommand(profile.agent, first.text)) {
+      if (this.state.aside) return;
+      this.set({ queue: queue.slice(1) });
+      this.turn = this.showCommand(first.text.trim()).then(() => this.sendQueued());
+      return;
+    }
+    const nextOther = queue.findIndex(({ text }) => isForAnother(text) || isSessionCommand(profile.agent, text));
     const count = first.delivery === "now" ? 1 : nextOther === -1 ? queue.length : nextOther;
     this.set({ queue: queue.slice(count) });
     const messages = queue.slice(0, count).map(({ text }) => text);
@@ -738,10 +771,39 @@ export class Chat {
     }
   }
 
+  private async showCommand(command: string) {
+    const compact = command === "/compact";
+    const aside: Aside = { author: this.state.opened.name, question: command, answer: "", isAnswering: true, isCommand: true };
+    this.stopped = false;
+    this.set({ aside: compact ? undefined : aside, turnStartedAt: Date.now() });
+    let answer = "";
+    let messageId: string | null | undefined;
+    this.commandReply = (chunk) => {
+      if (chunk.content.type !== "text") return;
+      answer += (answer && chunk.messageId !== messageId ? "\n\n" : "") + chunk.content.text;
+      if (!compact && this.state.aside?.isCommand) this.set({ aside: { ...aside, answer } });
+      messageId = chunk.messageId;
+    };
+    try {
+      const { stopReason } = await this.connection!.agent.request(methods.agent.session.prompt, { sessionId: this.sessionId, prompt: [{ type: "text", text: command }] });
+      if (!compact) return;
+      if (this.stopped || stopReason === "cancelled") return this.notice("Stopped");
+      this.notice(answer.trim() || (stopReason === "end_turn" ? "Conversation compacted." : `Compaction stopped: ${stopReason}`));
+    } catch (error) {
+      if (compact) this.showError(error);
+      else if (this.state.aside?.isCommand) this.set({ aside: { ...aside, isError: true, answer: errorText(error) } });
+    } finally {
+      this.commandReply = undefined;
+      this.set({ turnStartedAt: undefined, ...(!compact && this.state.aside?.isCommand && { aside: { ...this.state.aside, isAnswering: false } }) });
+    }
+  }
+
   closeAside() {
+    if (this.state.aside?.isCommand && this.commandReply && !this.stopped) this.stop();
     void this.aside?.then(({ agent, sessionId }) => agent.notify(methods.agent.session.cancel, { sessionId })).catch(() => {});
     this.aside = undefined;
     this.set({ aside: undefined });
+    if (!this.isClosing) this.sendQueued();
   }
 
   // Runs a command of the user, not of the agent. The agent has not seen it, so it is handed over
@@ -1127,6 +1189,8 @@ export class Chat {
         return;
       }
       case "agent_message_chunk":
+        // Keep draining a cancelled command until ACP acknowledges it, even after Esc.
+        if (this.commandReply) return this.commandReply(update);
         return this.set({ parts: withReply(this.state.parts, update, author, this.conversation.cwd, this.savedParts) });
       case "tool_call":
       case "tool_call_update": {

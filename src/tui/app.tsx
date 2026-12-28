@@ -34,7 +34,7 @@ import { TranscriptPart } from "./transcript.tsx";
 // Fes commands that open a setting of the agent, by the category ACP gives it.
 const SETTING_COMMANDS = { model: "model", effort: "thought_level", permissions: "mode" };
 
-type PickerKind = "use" | "account" | "resume" | "path" | "rewind" | "config" | "ask" | "delegate" | "skill" | "tasks" | "folder" | "copy" | keyof typeof SETTING_COMMANDS;
+type PickerKind = "use" | "account" | "logout" | "resume" | "path" | "rewind" | "config" | "ask" | "delegate" | "skill" | "tasks" | "folder" | "copy" | keyof typeof SETTING_COMMANDS;
 type PickerItem = ListItem & { pick: () => void };
 
 const choicesOf = (option: SessionConfigOption | undefined): SessionConfigSelectOption[] =>
@@ -101,6 +101,10 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
     const [, command, argument = ""] = text.match(/^\/(\S+)\s*([\s\S]*)$/) ?? [];
     if (command === "exit" || command === "quit") return onExit(chat);
     if (command === "diff") return setIsReviewing(true);
+    if (command === "logout" && (state.profile.agent === "codex" || state.profile.agent === "claude")) {
+      if (argument) return chat.notice("Use /logout without arguments to sign out of the active account.");
+      return setPicker({ kind: "logout", filter: "" });
+    }
     if (command === "login") {
       const login = loginCommand(state.profile.agent);
       if (login) return chat.notice(`Log in with \`${login}\` in another terminal.`);
@@ -458,6 +462,13 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
         while (profiles.some(({ name }) => name === `${agent}-${number}`)) number++;
         return { name: `+ ${agent} account`, description: `logs in to another account as ${agent}-${number}`, pick: () => setLogin({ name: `${agent}-${number}`, agent }) };
       });
+    if (kind === "logout") {
+      const { name, agent } = state.profile;
+      return [
+        { name: "Cancel", pick: () => setPicker(undefined) },
+        { name: `Sign out of ${nameOf(name)}`, description: name === agent ? `Also signs out of the ${agent} CLI` : "Keep the profile and conversations", pick: () => chat.logout() },
+      ];
+    }
     if (kind === "account") return newAccounts;
     if (kind === "use") {
       const agents = profiles.map((profile) => ({

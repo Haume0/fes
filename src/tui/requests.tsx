@@ -144,6 +144,23 @@ export function Question({ request, task, answer }: Extract<AgentRequest, { kind
     setStep(step + 1);
   };
 
+  const answerInput = (
+    <input
+      key={key}
+      focused
+      flexGrow={1}
+      textColor={color.text}
+      cursorColor={color.text}
+      placeholder="Your answer"
+      placeholderColor={color.faint}
+      onSubmit={(value) => {
+        const text = String(value).trim();
+        const isNumber = field.type === "number" || field.type === "integer";
+        next({ ...(checked.length > 0 && { [key]: checked }), ...(text && { [ownAnswerKey!]: isNumber ? Number(text) : text }) });
+      }}
+    />
+  );
+
   return (
     <box flexDirection="column" border borderColor={color.accent} paddingX={1} gap={1} flexShrink={0}>
       <text fg={color.text}>
@@ -156,25 +173,12 @@ export function Question({ request, task, answer }: Extract<AgentRequest, { kind
           </span>
         )}
       </text>
-      {choices.length === 0 || isTyping ? (
+      {choices.length === 0 ? (
         <box flexDirection="row" height={1}>
           <text width={2} fg={color.accent}>
             →
           </text>
-          <input
-            key={key}
-            focused
-            flexGrow={1}
-            textColor={color.text}
-            cursorColor={color.text}
-            placeholder="Your answer"
-            placeholderColor={color.faint}
-            onSubmit={(value) => {
-              const text = String(value).trim();
-              const isNumber = field.type === "number" || field.type === "integer";
-              next({ ...(checked.length > 0 && { [key]: checked }), ...(text && { [ownAnswerKey!]: isNumber ? Number(text) : text }) });
-            }}
-          />
+          {answerInput}
         </box>
       ) : (
         <List
@@ -186,13 +190,14 @@ export function Question({ request, task, answer }: Extract<AgentRequest, { kind
               description: choice.description ?? undefined,
               isChecked: field.type === "array" ? checked.includes(choice.const) : undefined,
             })),
-            ...(ownAnswerKey ? [{ name: "Type your own answer" }] : []),
+            ...(ownAnswerKey ? [{ name: "Type your own answer", input: isTyping ? answerInput : undefined }] : []),
           ]}
           onToggle={
             field.type === "array"
               ? (index) => {
                   const value = choices[index]?.const;
-                  if (value) setChecked(checked.includes(value) ? checked.filter((other) => other !== value) : [...checked, value]);
+                  if (!value) return setIsTyping(true);
+                  setChecked(checked.includes(value) ? checked.filter((other) => other !== value) : [...checked, value]);
                 }
               : undefined
           }
@@ -205,7 +210,7 @@ export function Question({ request, task, answer }: Extract<AgentRequest, { kind
         />
       )}
       <text fg={color.faint}>
-        {field.type === "array" ? "space to select · " : ""}enter to answer · esc to skip
+        {!isTyping && field.type === "array" ? "space to select · " : ""}enter to answer · esc to {isTyping ? "go back" : "skip"}
       </text>
     </box>
   );

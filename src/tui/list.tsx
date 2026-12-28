@@ -1,8 +1,8 @@
 import { flushSync, useKeyboard } from "@opentui/react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useTheme } from "./theme.tsx";
 
-export type ListItem = { name: string; description?: string; isCurrent?: boolean; isChecked?: boolean; markColor?: string; rename?: () => void; remove?: () => void };
+export type ListItem = { name: string; description?: string; input?: ReactNode; isCurrent?: boolean; isChecked?: boolean; markColor?: string; rename?: () => void; remove?: () => void };
 
 // The one selectable list of the app: pickers, permission requests, questions and slash commands.
 export function List({
@@ -25,14 +25,16 @@ export function List({
   const { color } = useTheme();
   const [selected, setSelected] = useState(() => Math.max(0, startAtEnd ? items.length - 1 : items.findIndex((item) => item.isCurrent)));
   // Typing in a filter shortens the list under the selection.
-  const index = Math.min(selected, Math.max(0, items.length - 1));
+  const editing = items.findIndex((item) => item.input != null);
+  const index = editing >= 0 ? editing : Math.min(selected, Math.max(0, items.length - 1));
   useEffect(() => setSelected(index), [index]);
 
   const [isDeleting, setIsDeleting] = useState(false);
   const deletedAt = useRef(0);
 
   useKeyboard((key) => {
-    if (items.length === 0) return;
+    // Digits, spaces and Enter belong to the answer while its row is being edited.
+    if (items.length === 0 || editing >= 0) return;
     const isDelete = key.ctrl && key.name === "d" && items[index]!.remove !== undefined;
     // A held key repeats, and would go on to delete one row after the other.
     if (isDelete && Date.now() - deletedAt.current < 300) {
@@ -68,7 +70,7 @@ export function List({
         const isSelected = first + row === index;
         const description = isSelected && isDeleting ? "Press ctrl+d again to delete" : item.description?.replaceAll("\n", " ");
         return (
-          <box key={first + row} flexDirection="row" height={1} onMouseDown={() => onPick(first + row)}>
+          <box key={first + row} flexDirection="row" height={1} onMouseDown={() => !item.input && onPick(first + row)}>
             <text width={2} flexShrink={0} fg={color.accent}>
               {isSelected ? "→" : " "}
             </text>
@@ -86,7 +88,9 @@ export function List({
             >
               {isNumbered && `${first + row + 1}. `}
               {item.name}
+              {item.input && "  "}
             </text>
+            {item.input}
             {description && (
               <text flexShrink={1} fg={isSelected && isDeleting ? color.accent : color.faint} wrapMode="none" truncate>
                 {description}

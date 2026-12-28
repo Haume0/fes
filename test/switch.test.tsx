@@ -2,7 +2,7 @@
 // what each agent's model request contains after a switch, which a mocked agent could not show.
 import { $ } from "bun";
 import { testRender } from "@opentui/react/test-utils";
-import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
@@ -524,13 +524,72 @@ test("the input behaves like Claude Code's", async () => {
   expect(requests.at(-1)!.body).toContain("FILE-CONTENT");
 }, 60_000);
 
+test.each([
+  ["codex", "/status"],
+  ["codex", "/skills"],
+  ["codex", "/mcp"],
+  ["codex", "/mcp reconnect"],
+  ["claude", "/usage"],
+  ["claude", "/context"],
+  ["claude", "/plugin list"],
+  ["claude", "/mcp"],
+] as const)("%s %s leaves no conversation or prompt history", async (profile, command) => {
+  const { listPrompts, listRecentConversations } = await import("../src/db.ts");
+  const recent = listRecentConversations(cwd);
+  const prompts = listPrompts(cwd);
+  const fes = await startFes({ profile });
+  await fes.type(command + " ");
+  const frame = await fes.waitFor("enter or esc to close");
+  expect(frame).toContain(command);
+  expect(frame).not.toContain("gave no answer");
+  fes.tui.mockInput.pressEscape();
+  await fes.waitFor(command, true);
+  await fes.exit();
+  expect(listRecentConversations(cwd)).toEqual(recent);
+  expect(listPrompts(cwd)).toEqual(prompts);
+}, 60_000);
+
+test("logout asks about the active account and defaults to cancel", async () => {
+  const { Chat } = await import("../src/chat.ts");
+  const logout = spyOn(Chat.prototype, "logout").mockImplementation(() => {});
+  try {
+    const fes = await startFes({ profile: "codex" });
+    await fes.type("/logout ");
+    await fes.waitFor("Sign out of codex");
+    fes.tui.mockInput.pressEnter();
+    await fes.waitFor("Sign out of codex", true);
+    expect(logout).not.toHaveBeenCalled();
+    await fes.type("/logout ");
+    await fes.waitFor("Sign out of codex");
+    fes.tui.mockInput.pressArrow("down");
+    fes.tui.mockInput.pressEnter();
+    await fes.waitFor("Sign out of codex", true);
+    expect(logout).toHaveBeenCalledTimes(1);
+  } finally {
+    logout.mockRestore();
+  }
+}, 60_000);
+
+test("compact stays out of prompt history", async () => {
+  const { listPrompts } = await import("../src/db.ts");
+  const fes = await startFes({ profile: "codex" });
+  await fes.ask("before compact");
+  const prompts = listPrompts(cwd);
+  await fes.type("/compact ");
+  await fes.waitFor("Working", true);
+  expect(listPrompts(cwd)).toEqual(prompts);
+  expect(fes.tui.captureCharFrame()).not.toContain("/compact");
+}, 60_000);
+
 test("a command right after a switch reaches the agent as a command", async () => {
   const fes = await startFes();
   await fes.ask("the secret word is GRAY-OWL");
   await fes.use("codex");
   const count = requests.length;
   await fes.type("/status ");
-  await fes.waitFor("Working", true);
+  await fes.waitFor("enter or esc to close");
+  fes.tui.mockInput.pressEscape();
+  await fes.waitFor("/status", true);
   expect(requests).toHaveLength(count);
   expect(fes.tui.captureCharFrame()).not.toContain("caught up");
 
@@ -855,6 +914,25 @@ test("codex asks the user and not its automatic reviewer in read-only mode", asy
   // Codex writes the settings of every turn into its session file.
   const files = [...new Bun.Glob("**/*.jsonl").scanSync({ cwd: join(homes.codex, "sessions"), absolute: true })].sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs);
   expect(readFileSync(files[0]!, "utf8").match(/"approvals_reviewer":"\w+"/g)?.at(-1)).toBe('"approvals_reviewer":"user"');
+}, 60_000);
+
+test("a custom answer stays beside the numbered option", async () => {
+  const fes = await startFes();
+  await fes.type("ASK-ME something");
+  await fes.waitFor("Type your own answer");
+  await fes.tui.mockInput.typeText("3");
+  await fes.waitFor("Your answer");
+  fes.tui.mockInput.pressEscape();
+  await fes.waitFor("Your answer", true);
+  fes.tui.mockInput.pressEnter();
+  await fes.waitFor("Your answer");
+  await fes.tui.mockInput.typeText("Green 12");
+  const frame = await fes.waitFor("Green 12");
+  expect(frame).toMatch(/3\. Type your own answer +Green 12/);
+  expect(frame).toContain("2. Blue");
+  fes.tui.mockInput.pressEnter();
+  await fes.waitFor("Working", true);
+  expect(requests.at(-1)!.body).toContain("Green 12");
 }, 60_000);
 
 test("claude can ask the user a question", async () => {

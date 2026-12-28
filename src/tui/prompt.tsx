@@ -120,6 +120,7 @@ export function Prompt({
 
   function commandMenu(filter: string): MenuItem[] {
     const known = [...FES_COMMANDS, ...state.commands.filter(({ name }) => !FES_COMMANDS.some((command) => command.name === name) && !skills.some((skill) => skill.name === name.split(":").at(-1)))];
+    if (state.profile.agent === "claude" && !known.some(({ name }) => name === "logout")) known.push({ name: "logout", description: "Sign out of the active account" });
     const rank = ({ name, alias }: { name: string; alias?: string }) =>
       name === filter ? 0 : name.startsWith(filter) ? 1 : alias?.startsWith(filter) ? 2 : name.includes(filter) ? 3 : 4;
     return known

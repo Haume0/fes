@@ -5,7 +5,7 @@ import type { Aside as AsideState } from "../chat.ts";
 import { nameOf } from "../settings.ts";
 import { useTheme } from "./theme.tsx";
 
-export function Aside({ author, question, answer, isAnswering, isError, onClose }: AsideState & { onClose: () => void }) {
+export function Aside({ author, question, answer, isAnswering, isError, isCommand, onClose }: AsideState & { onClose: () => void }) {
   const { color, syntaxStyle } = useTheme();
   const { height } = useTerminalDimensions();
   const body = useRef<ScrollBoxRenderable>(null);
@@ -22,7 +22,7 @@ export function Aside({ author, question, answer, isAnswering, isError, onClose 
   return (
     <box flexDirection="column" flexShrink={0} border borderColor={color.border} paddingX={1} gap={1}>
       <text fg={color.text}>
-        <span fg={color.muted}>/btw </span>
+        {!isCommand && <span fg={color.muted}>/btw </span>}
         <strong>{question}</strong>
       </text>
       {answer ? (
