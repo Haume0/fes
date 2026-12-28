@@ -2,7 +2,7 @@ import { flushSync, useKeyboard } from "@opentui/react";
 import { useEffect, useRef, useState } from "react";
 import { useTheme } from "./theme.tsx";
 
-export type ListItem = { name: string; description?: string; isCurrent?: boolean; isChecked?: boolean; markColor?: string };
+export type ListItem = { name: string; description?: string; isCurrent?: boolean; isChecked?: boolean; markColor?: string; rename?: () => void; remove?: () => void };
 
 // The one selectable list of the app: pickers, permission requests, questions and slash commands.
 export function List({
@@ -12,7 +12,6 @@ export function List({
   onPick,
   onToggle,
   onComplete,
-  onDelete,
 }: {
   items: ListItem[];
   maxRows?: number;
@@ -20,7 +19,6 @@ export function List({
   onPick: (index: number) => void;
   onToggle?: (index: number) => void;
   onComplete?: (index: number) => void;
-  onDelete?: (index: number) => void;
 }) {
   const { color } = useTheme();
   const [selected, setSelected] = useState(() => Math.max(0, items.findIndex((item) => item.isCurrent)));
@@ -33,7 +31,7 @@ export function List({
 
   useKeyboard((key) => {
     if (items.length === 0) return;
-    const isDelete = key.ctrl && key.name === "d" && onDelete !== undefined;
+    const isDelete = key.ctrl && key.name === "d" && items[index]!.remove !== undefined;
     // A held key repeats, and would go on to delete one row after the other.
     if (isDelete && Date.now() - deletedAt.current < 300) {
       deletedAt.current = Date.now();
@@ -45,11 +43,12 @@ export function List({
     // would pick the old row, which in a permission request means approving what was refused.
     if (isDelete && isDeleting) {
       deletedAt.current = Date.now();
-      onDelete(index);
+      items[index]!.remove!();
     } else if (key.name === "up") flushSync(() => setSelected((index - 1 + items.length) % items.length));
     else if (key.name === "down") flushSync(() => setSelected((index + 1) % items.length));
     else if (isNumbered && items[Number(key.name) - 1]) (onToggle ?? onPick)(Number(key.name) - 1);
     else if (key.name === "space" && onToggle) onToggle(index);
+    else if (key.ctrl && key.name === "r" && items[index]!.rename) items[index]!.rename!();
     else if (key.name === "tab" && onComplete) onComplete(index);
     else if (key.name === "return" && !key.shift && !key.meta) onPick(index);
     else if (!asksToDelete) return;
@@ -65,6 +64,7 @@ export function List({
       {items.length === 0 && <text fg={color.faint}>Nothing matches</text>}
       {items.slice(first, first + maxRows).map((item, row) => {
         const isSelected = first + row === index;
+        const description = isSelected && isDeleting ? "Press ctrl+d again to delete" : item.description?.replaceAll("\n", " ");
         return (
           <box key={first + row} flexDirection="row" height={1} onMouseDown={() => onPick(first + row)}>
             <text width={2} flexShrink={0} fg={color.accent}>
@@ -76,8 +76,8 @@ export function List({
               </text>
             )}
             <text
-              width={item.description ? nameWidth : undefined}
-              flexShrink={item.description ? 0 : 1}
+              width={description ? nameWidth : undefined}
+              flexShrink={description ? 0 : 1}
               fg={isSelected ? color.text : color.muted}
               wrapMode="none"
               truncate
@@ -85,9 +85,9 @@ export function List({
               {isNumbered && `${first + row + 1}. `}
               {item.name}
             </text>
-            {item.description && (
+            {description && (
               <text flexShrink={1} fg={isSelected && isDeleting ? color.accent : color.faint} wrapMode="none" truncate>
-                {isSelected && isDeleting ? "Press ctrl+d again to delete" : item.description.replaceAll("\n", " ")}
+                {description}
               </text>
             )}
           </box>

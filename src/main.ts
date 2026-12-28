@@ -5,7 +5,7 @@ import type { Account } from "./agents.ts";
 import { addProfile, createConversation, db, listProfiles, listRecentConversations } from "./db.ts";
 import type { Conversation } from "./db.ts";
 import { deleteOldSnapshots } from "./snapshots.ts";
-import { nameOf, readSettings } from "./settings.ts";
+import { nameOf, readSettings, setRemoved } from "./settings.ts";
 import { update } from "./update.ts";
 
 const USAGE = `fes                       start a conversation in this folder
@@ -98,6 +98,7 @@ if (isAddingProfile) {
     process.exit(1);
   }
   addProfile({ name, agent });
+  setRemoved(name, false);
   console.log(`${name} is ready.`);
   process.exit(0);
 }

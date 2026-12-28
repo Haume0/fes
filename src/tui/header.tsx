@@ -2,6 +2,7 @@ import { homedir } from "node:os";
 import { useEffect, useState } from "react";
 import packageJson from "../../package.json";
 import type { Profile } from "../db.ts";
+import { nameOf } from "../settings.ts";
 import { findUpdate } from "../update.ts";
 import { useTheme } from "./theme.tsx";
 
@@ -100,7 +101,7 @@ export function Header({ profile, session, cwd }: { profile: Profile; session: s
           )}
         </text>
         <text fg={color.muted} wrapMode="none" truncate>
-          {profile.name} · {session}
+          {nameOf(profile.name)} · {session}
         </text>
         <text fg={color.muted} wrapMode="none" truncate>
           {cwd.replace(homedir(), "~")}

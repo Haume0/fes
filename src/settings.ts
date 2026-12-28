@@ -12,10 +12,12 @@ export type Settings = {
   allowedSkills: Record<string, string[]>;
   // What the user calls an account, by its real name. Only shown, because its login and conversations hang on the real one.
   nicks: Record<string, string>;
+  // Real names of the ones the user deleted from the list. Their conversations stay, and so does their login.
+  removed: string[];
 };
 
 const SETTINGS_FILE = join(FES_HOME, "settings.json");
-export const readSettings = (): Settings => ({ followUp: "steer", notifications: true, allowedSkills: {}, nicks: {}, ...(existsSync(SETTINGS_FILE) ? JSON.parse(readFileSync(SETTINGS_FILE, "utf8")) : {}) });
+export const readSettings = (): Settings => ({ followUp: "steer", notifications: true, allowedSkills: {}, nicks: {}, removed: [], ...(existsSync(SETTINGS_FILE) ? JSON.parse(readFileSync(SETTINGS_FILE, "utf8")) : {}) });
 export const saveSettings = (settings: Settings) => writeFileSync(SETTINGS_FILE, `${JSON.stringify(settings, null, 2)}\n`);
 
 // Kept, because the names are drawn far too often to read the file for them.
@@ -29,4 +31,11 @@ export function setNick(profile: string, nick: string) {
   nicks = { ...settings.nicks, [profile]: nick };
   if (nick === profile) delete nicks[profile];
   saveSettings({ ...settings, nicks });
+}
+
+export function setRemoved(profile: string, isRemoved: boolean) {
+  // The name is free again for another one.
+  if (isRemoved) setNick(profile, profile);
+  const settings = readSettings();
+  saveSettings({ ...settings, removed: [...settings.removed.filter((name) => name !== profile), ...(isRemoved ? [profile] : [])] });
 }

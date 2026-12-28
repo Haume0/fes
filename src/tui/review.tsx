@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import { listChanges } from "../changes.ts";
 import type { ChangedFile } from "../changes.ts";
 import type { Part } from "../chat.ts";
+import { nameOf } from "../settings.ts";
 import { useTheme } from "./theme.tsx";
 
 export function Review({ cwd, parts, waiting, onClose }: { cwd: string; parts: Part[]; waiting: string | undefined; onClose: () => void }) {
@@ -73,7 +74,7 @@ export function Review({ cwd, parts, waiting, onClose }: { cwd: string; parts: P
             </text>
             <text flexGrow={1} flexShrink={0} fg={color.faint}>
               <span fg={color.added}>+{file.added}</span> <span fg={color.removed}>-{file.removed}</span>
-              {[file.note, authors.join(", ")].filter(Boolean).map((fact) => ` · ${fact}`)}
+              {[file.note, authors.map(nameOf).join(", ")].filter(Boolean).map((fact) => ` · ${fact}`)}
             </text>
             <text flexShrink={0} fg={color.faint}>
               {index + 1} of {files.length}
@@ -111,7 +112,7 @@ export function Review({ cwd, parts, waiting, onClose }: { cwd: string; parts: P
         </text>
       )}
       <text flexShrink={0} height={2} fg={color.faint} wrapMode="none" truncate>
-        {waiting && <span fg={color.accent}>{waiting} is waiting for you · </span>}
+        {waiting && <span fg={color.accent}>{nameOf(waiting)} is waiting for you · </span>}
         {files.length > 1 && "n next file · p previous · "}
         {file && "↑↓ pgup pgdn scroll · "}esc to go back
       </text>

@@ -2,6 +2,7 @@ import { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { AGENTS, FES_HOME, findProgram } from "./agents.ts";
+import { readSettings } from "./settings.ts";
 
 mkdirSync(FES_HOME, { recursive: true });
 
@@ -163,14 +164,16 @@ export const deleteConversation = db.transaction((id: number) => {
 });
 
 const ORDER = Object.keys(AGENTS);
-// An agent that was uninstalled keeps its rows for the old conversations but cannot be chosen.
-export const listProfiles = () =>
-  db
+// An agent that was uninstalled or deleted keeps its rows for the old conversations but cannot be chosen.
+export function listProfiles() {
+  const { removed } = readSettings();
+  return db
     .query<Profile, []>("SELECT * FROM profiles ORDER BY name")
     .all()
-    .filter(({ agent }) => findProgram(agent))
+    .filter(({ name, agent }) => findProgram(agent) && !removed.includes(name))
     // Not by name alone: the first one is what a new user starts with, and what a reached limit offers first.
     .sort((a, b) => ORDER.indexOf(a.agent) - ORDER.indexOf(b.agent));
+}
 
 // Adding a profile that exists is how an account logs in again, so a duplicate is not an error.
 export const addProfile = ({ name, agent }: Profile) => db.query("INSERT OR IGNORE INTO profiles (name, agent) VALUES (?, ?)").run(name, agent);

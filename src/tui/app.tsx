@@ -11,7 +11,7 @@ import { Chat, DELEGATE } from "../chat.ts";
 import type { ChatState, Part, Task } from "../chat.ts";
 import { addProfile, createConversation, deleteConversation, listProfiles, listRecentConversations, moveConversation, renameConversation } from "../db.ts";
 import type { Conversation, Profile } from "../db.ts";
-import { nameOf, profileNamed, readSettings, saveSettings, setNick } from "../settings.ts";
+import { nameOf, profileNamed, readSettings, saveSettings, setRemoved } from "../settings.ts";
 import type { Settings } from "../settings.ts";
 import { findSkill, listSkills } from "../skills.ts";
 import { deleteSnapshots, nameFiles } from "../snapshots.ts";
@@ -24,6 +24,7 @@ import type { ListItem } from "./list.tsx";
 import { Login } from "./login.tsx";
 import { Prompt } from "./prompt.tsx";
 import { LimitReached, Permission, Question } from "./requests.tsx";
+import { Rename } from "./rename.tsx";
 import { Review } from "./review.tsx";
 import { Rewind } from "./rewind.tsx";
 import { Setup } from "./setup.tsx";
@@ -34,7 +35,7 @@ import { TranscriptPart } from "./transcript.tsx";
 const SETTING_COMMANDS = { model: "model", effort: "thought_level", permissions: "mode" };
 
 type PickerKind = "use" | "account" | "resume" | "path" | "rewind" | "config" | "ask" | "delegate" | "skill" | "tasks" | "folder" | "copy" | keyof typeof SETTING_COMMANDS;
-type PickerItem = ListItem & { pick: () => void; remove?: () => void };
+type PickerItem = ListItem & { pick: () => void };
 
 const choicesOf = (option: SessionConfigOption | undefined): SessionConfigSelectOption[] =>
   option?.type === "select" ? option.options.flatMap((entry) => ("options" in entry ? entry.options : [entry])) : [];
@@ -61,7 +62,7 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
   const { height } = useTerminalDimensions();
   const [chat, setChat] = useState(initial);
   const state = useSyncExternalStore(chat.subscribe, chat.getState);
-  const [picker, setPicker] = useState<{ kind: PickerKind; filter: string; question?: string; isEverywhere?: boolean; conversation?: Conversation; tasks?: Task[] } | { kind: "models"; profile: Profile; task: string; models?: PickerItem[] } | { kind: "setup"; agent: Profile["agent"] } | { kind: "message"; message: Part }>();
+  const [picker, setPicker] = useState<{ kind: PickerKind; filter: string; question?: string; isEverywhere?: boolean; conversation?: Conversation; tasks?: Task[] } | { kind: "models"; profile: Profile; task: string; models?: PickerItem[] } | { kind: "setup"; agent: Profile["agent"] } | { kind: "name"; profile: Profile } | { kind: "message"; message: Part }>();
   const [isReviewing, setIsReviewing] = useState(false);
   const [showDetails, setShowDetails] = useState(false);
   const [login, setLogin] = useState<Account>();
@@ -107,19 +108,6 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
       if (!argument.trim()) return chat.notice("Write the name after the command, like /rename checkout bug");
       renameConversation(chat.conversation.id, argument.trim());
       return chat.notice(`This conversation is now called "${argument.trim()}"`);
-    }
-    if (command === "nick") {
-      const { name } = state.profile;
-      const nick = argument.trim();
-      if (!nick) return chat.notice(`Write the name after the command, like /nick bob${nameOf(name) === name ? "" : `. /nick ${name} brings the old one back`}`);
-      // A single word, because /use, /ask and /delegate take it.
-      if (!/^[\p{L}\p{N}_-]{1,20}$/u.test(nick)) return chat.notice("A name is one word of up to 20 letters, numbers, - and _");
-      // Those mark who wrote a message, or belong to an account that exists or can be added later.
-      const isTaken = /^(user|fes|(claude|codex|opencode|antigravity)(-.*)?)$/i.test(nick) || profiles.some((other) => other.name === profileNamed(nick) && other.name !== name);
-      if (isTaken && nick !== name) return chat.notice(`${nick} is already the name of another one.`);
-      const before = nameOf(name);
-      setNick(name, nick);
-      return chat.notice(`${before} is now called ${nick}`);
     }
     if (command === "cd") {
       if (isBusy) return chat.notice("Stop the reply with esc before moving the conversation.");
@@ -225,8 +213,16 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
   function finishLogin(account: Account) {
     setLogin(undefined);
     addProfile(account);
+    setRemoved(account.name, false);
     setProfiles(listProfiles());
     chat.use(account, true);
+  }
+
+  function removeProfile({ name }: Profile) {
+    if (name === state.profile.name || name === state.opened.name) return chat.notice(`${nameOf(name)} is open. Switch to another agent before you delete it.`);
+    if (name === state.asked || state.tasks.some(({ author }) => author === name)) return chat.notice(`${nameOf(name)} is still working. Stop it before you delete it.`);
+    setRemoved(name, true);
+    setProfiles(listProfiles());
   }
 
   async function useProgram(agent: Profile["agent"], program: string) {
@@ -238,6 +234,7 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
       return chat.notice((error as Error).message);
     }
     addProfile({ name: agent, agent });
+    setRemoved(agent, false);
     setProfiles(listProfiles());
     chat.notice(`${AGENTS[agent].title} now runs from ${program.replace(homedir(), "~")}`);
     // A running agent keeps the program it started with.
@@ -348,6 +345,7 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
           onClose={() => setPicker(undefined)}
         />
       )}
+      {!request && !login && picker?.kind === "name" && <Rename profile={picker.profile} profiles={profiles} onClose={() => setPicker({ kind: "use", filter: "" })} />}
       {!request && !login && picker?.kind === "message" && (
         <Rewind chat={chat} message={picker.message} onPick={(what) => void rewind(picker.message, what)} onClose={() => setPicker(undefined)} />
       )}
@@ -360,7 +358,7 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
           onClose={() => setPicker(undefined)}
         />
       )}
-      {!request && !login && picker && picker.kind !== "setup" && picker.kind !== "message" && picker.kind !== "models" && (
+      {!request && !login && picker && picker.kind !== "setup" && picker.kind !== "message" && picker.kind !== "models" && picker.kind !== "name" && (
         <Picker
           key={picker.kind}
           title={picker.kind === "use" ? "agent" : picker.kind === "rewind" ? "go back to before" : picker.kind === "folder" ? "it belongs to another folder" : picker.isEverywhere ? "resume in any project" : picker.kind}
@@ -450,11 +448,16 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
         isCurrent: profile.name === state.profile.name,
         markColor: color.agent(profile.name, profile.name === state.profile.name),
         pick: () => chat.use(profile),
+        rename: () => setPicker({ kind: "name", profile }),
+        remove: () => removeProfile(profile),
       }));
+      const removed = readSettings()
+        .removed.filter((name) => name in AGENTS && findProgram(name as Profile["agent"]))
+        .map((name) => ({ name: `+ ${name}`, description: "deleted from this list · enter to add it again", pick: () => { setRemoved(name, false); setProfiles(listProfiles()); } }));
       const missing = (Object.keys(AGENTS) as Profile["agent"][])
         .filter((agent) => !findProgram(agent))
         .map((agent) => ({ name: agent, description: "not found · enter to install it or set its path", pick: () => setPicker({ kind: "setup", agent }) }));
-      return [...agents, ...missing, ...newAccounts];
+      return [...agents, ...missing, ...removed, ...newAccounts];
     }
     if (kind === "ask") {
       const question = picker && "question" in picker ? picker.question : "";
@@ -623,7 +626,7 @@ function Picker({
         </text>
         <input focused flexGrow={1} textColor={color.text} cursorColor={color.text} value={initialFilter} placeholder="type to filter" placeholderColor={color.faint} onInput={setFilter} />
         <text flexShrink={0} fg={color.faint}>
-          {[onEverywhere && (isEverywhere ? "ctrl+a this folder" : "ctrl+a all projects"), items[0]?.remove && "ctrl+d to delete", title === "config" && "enter to change", title === "tasks" && "enter to stop", "esc"].filter(Boolean).join(" · ")}
+          {[onEverywhere && (isEverywhere ? "ctrl+a this folder" : "ctrl+a all projects"), items[0]?.rename && "ctrl+r to rename", items[0]?.remove && "ctrl+d to delete", title === "config" && "enter to change", title === "tasks" && "enter to stop", "esc"].filter(Boolean).join(" · ")}
         </text>
       </box>
       {items.length === 0 ? (
@@ -637,7 +640,6 @@ function Picker({
             // Reopening what is already open would run two agents on the same session.
             if (!visible[index]!.isCurrent) visible[index]!.pick();
           }}
-          onDelete={items[0]?.remove && ((index) => visible[index]!.remove!())}
         />
       )}
     </box>

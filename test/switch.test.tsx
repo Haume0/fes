@@ -688,14 +688,30 @@ test("a reply is saved while it is still being written, and a notice does not sp
   expect(saved()[1]).not.toStartWith("The first");
 }, 60_000);
 
-test("an account gets another name", async () => {
+test("an agent is renamed and deleted in the list", async () => {
+  const { addProfile, listProfiles } = await import("../src/db.ts");
+  addProfile({ name: "codex-7", agent: "codex" });
   const { tui, waitFor, type, ask } = await startFes({ profile: "codex" });
+  const openList = async () => {
+    tui.mockInput.pressTab();
+    tui.mockInput.pressTab();
+    await waitFor("ctrl+r to rename · ctrl+d to delete");
+  };
   await ask("before the name");
-  await type("/nick codex-9");
+  await openList();
+  tui.mockInput.pressKey("r", { ctrl: true });
+  await waitFor("New name for codex");
+  for (const _ of "codex") tui.mockInput.pressBackspace();
+  await type("codex-9");
   await waitFor("codex-9 is already the name of another one");
-  await type("/nick bob");
-  const frame = await waitFor("codex is now called bob");
-  expect(frame.match(/⬢ bob/g)!.length).toBe(2);
+  for (const _ of "codex-9") tui.mockInput.pressBackspace();
+  await type("bob");
+  await waitFor("ctrl+r to rename");
+  expect(await waitFor("⬢ bob")).toMatch(/→ ⬢ bob +codex/);
+  tui.mockInput.pressEscape();
+  const frame = await waitFor("ctrl+r to rename", true);
+  // In the header, above the reply and below the input.
+  expect(frame.match(/bob/g)!.length).toBe(3);
   expect(frame).not.toContain("⬢ codex");
 
   await type("/use claude");
@@ -703,21 +719,44 @@ test("an account gets another name", async () => {
   await type("/ask bob WHO are you");
   await waitFor("→ /ask bob");
   await waitFor(`reply ${requests.length + 1}`);
-  await waitFor("Working", true);
   await waitFor("answering", true);
   expect(requests.at(-1)!.key).toBe("key-codex");
   expect(requests.at(-1)!.body).toContain("[bob]");
-
   delegateGate.resolve();
   await type("/delegate bob paint it");
   await waitFor("bob is done:");
   await reportRead(waitFor);
   await waitFor("Working", true);
-  await type("/use bob");
-  await waitFor("⬢ bob  ");
-  await type("/nick codex");
-  await waitFor("bob is now called codex");
-  expect(tui.captureCharFrame()).not.toContain("⬢ bob");
+
+  const remove = async (name: string) => {
+    await openList();
+    await tui.mockInput.typeText(name);
+    await waitFor(`→ ⬢ ${name}`);
+    tui.mockInput.pressKey("d", { ctrl: true });
+    await waitFor("Press ctrl+d again to delete");
+    tui.mockInput.pressKey("d", { ctrl: true });
+  };
+  await remove("claude");
+  await waitFor("claude is open. Switch to another agent before you delete it.");
+  tui.mockInput.pressEscape();
+  await waitFor("ctrl+r to rename", true);
+  await remove("codex-7");
+  await waitFor("→ ⬢ codex-7", true);
+  tui.mockInput.pressEscape();
+  await waitFor("ctrl+r to rename", true);
+  await remove("bob");
+  await waitFor("→ ⬢ bob", true);
+  expect(listProfiles().map(({ name }) => name)).not.toContain("codex");
+  tui.mockInput.pressEscape();
+  await waitFor("ctrl+r to rename", true);
+
+  await openList();
+  await tui.mockInput.typeText("+ codex");
+  await waitFor("deleted from this list");
+  tui.mockInput.pressEnter();
+  await waitFor("ctrl+r to rename", true);
+  expect(listProfiles().map(({ name }) => name)).toContain("codex");
+  expect(listProfiles().map(({ name }) => name)).not.toContain("codex-7");
 }, 60_000);
 
 test("a conversation gets a name for the list, and loses it when it is deleted", async () => {
