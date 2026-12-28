@@ -110,7 +110,7 @@ It answers in a second session that gets the messages of the conversation. It ca
 - `/delegate antigravity` alone also asks for the model. You can name one yourself: `/delegate codex (GPT-5.5) write the tests`.
 - Plain words work too, such as "let codex do this". Your agent only does it when you ask, because it uses the limits of the other account.
 - The other agent has the permissions of its own settings. What it wants to ask shows up in Fes with its name.
-- `/tasks`, or a click on the line below the input, shows what runs in the background, with the output of a command so far, and stops it. `esc` only stops the agent you talk to. Leaving Fes stops everything.
+- `/tasks`, `↓` or a click on the line below the input, shows what runs in the background, with the output of a command so far, and stops it. `esc` only stops the agent you talk to. Leaving Fes stops everything.
 - Going back also takes back what the other agent changed since that message.
 
 A command that Claude Code leaves running in the background, such as a server, is in `/tasks` as well. When it ends, Claude Code goes on by itself.
@@ -135,7 +135,7 @@ Fes uses Kitty graphics or SIXEL when the terminal supports it, and colored bloc
 
 ## Reviewing changes
 
-Press `↓` to go through everything that is not committed, file by file, with the agent that changed it.
+Press `ctrl+x` to go through everything that is not committed, file by file, with the agent that changed it.
 
 ![The review screen with the diff of one file](docs/review.png)
 
@@ -178,9 +178,11 @@ An extra account has its own login and shares the rest with the installed agent:
 | `!git status` | run a shell command; the agent sees the output with your next message |
 | `/model`, `/effort`, `/permissions` | settings of the agent; `/model fable` picks directly |
 | `shift+tab` | change the mode, without the ones that never ask |
-| `↓` | review the changes |
+| `ctrl+x` | review the changes |
+| `ctrl+r` | search the earlier messages in this folder |
+| `↓` | see what runs in the background |
 | `esc` | stop the reply |
-| `esc` `esc` | go back to an earlier message, with or without the code |
+| `esc` `esc` | clear the input, or go back to an earlier message, with or without the code |
 | `?` | show the shortcuts |
 
 <details>
@@ -192,8 +194,11 @@ An extra account has its own login and shares the rest with the installed agent:
 | `ctrl+enter` | queue this message until the reply ends, even when **Preferred follow-up** is set to `steer` |
 | `ctrl+v` | paste an image; dragging an image file into the terminal works too |
 | `ctrl+o` | show diffs and command output in the conversation |
-| `shift+enter`, `alt+enter` or `ctrl+j` | new line |
-| `ctrl+c` | stop or clear the input; twice to leave |
+| `ctrl+t` | hide or show the to-dos |
+| `ctrl+s` | put the draft aside; it comes back after the next message |
+| `alt+p` | choose the model |
+| `shift+enter`, `alt+enter`, `ctrl+j` or `\` and `enter` | new line |
+| `ctrl+c` | stop or clear the input; twice to leave, like `ctrl+d` |
 | `/ask codex is this right?` | ask another agent without switching to it |
 | `/btw what does this do?` | ask a quick question that stays out of the conversation |
 | `/use codex` | go straight to an agent or account |

@@ -717,7 +717,7 @@ test("the changes can be reviewed while the agent works, without answering it", 
   rmSync(join(cwd, "note.txt"), { force: true });
   const fes = await startFes();
   await fes.type("CREATE-FILE please");
-  fes.tui.mockInput.pressArrow("down");
+  fes.tui.mockInput.pressKey("x", { ctrl: true });
   await fes.waitFor("claude is waiting for you");
   // The keys of the permission behind the review must not reach it.
   await Bun.sleep(600);
@@ -730,7 +730,7 @@ test("the changes can be reviewed while the agent works, without answering it", 
   await fes.waitFor("Allow this?");
   await Bun.sleep(600);
   fes.tui.mockInput.pressKey("1");
-  await fes.waitFor("1 file edited (↓)");
+  await fes.waitFor("1 file edited (ctrl+x)");
   await fes.waitFor("esc to stop", true);
 
   await fes.type("/diff");
@@ -900,6 +900,56 @@ test("a conversation can be deleted, also the open one", async () => {
   expect(requests.at(-1)!.body).not.toContain("DELETE-OPEN");
   await fes.exit();
   expect(count("messages WHERE text LIKE 'DELETE-%'")).toBe(0);
+}, 60_000);
+
+test("the keys of Claude Code do the same here", async () => {
+  const { tui, waitFor, ask, exit } = await startFes();
+  const { mockInput } = tui;
+  await ask("find the KUMQUAT");
+  await ask("something else");
+
+  mockInput.pressKey("r", { ctrl: true });
+  await waitFor("→ something else");
+  await mockInput.typeText("kumq");
+  await waitFor("→ find the KUMQUAT");
+  mockInput.pressEnter();
+  await waitFor("│ → find the KUMQUAT");
+
+  // The first esc only asks.
+  mockInput.pressEscape();
+  await waitFor("Press esc again to clear the input");
+  expect(tui.captureCharFrame()).toContain("│ → find the KUMQUAT");
+  mockInput.pressEscape();
+  await waitFor("│ → find the KUMQUAT", true);
+
+  await mockInput.typeText("a long draft");
+  await waitFor("│ → a long draft");
+  mockInput.pressKey("s", { ctrl: true });
+  await waitFor("Your draft comes back");
+  await ask("first this");
+  await waitFor("│ → a long draft");
+  expect(requests.at(-1)!.body).not.toContain("a long draft");
+
+  const before = requests.length;
+  await mockInput.typeText("\\");
+  mockInput.pressEnter();
+  await mockInput.typeText("second line");
+  expect(await waitFor("second line")).toMatch(/→ a long draft +│ *\n *│ +second line/);
+  expect(requests.length).toBe(before);
+  mockInput.pressCtrlC();
+  await waitFor("second line", true);
+
+  mockInput.pressKey("p", { meta: true });
+  await waitFor("type to filter");
+  mockInput.pressEscape();
+  await waitFor("type to filter", true);
+  mockInput.pressKey("x", { ctrl: true });
+  await waitFor("esc to go back");
+  mockInput.pressEscape();
+  await waitFor("esc to go back", true);
+  mockInput.pressKey("d", { ctrl: true });
+  await waitFor("Press ctrl+d again to leave");
+  await exit!();
 }, 60_000);
 
 test("conversations are deleted one after the other without a pause", async () => {
@@ -1687,7 +1737,7 @@ test("a task goes to another agent and the user goes on meanwhile", async () => 
   await waitFor("+1 -0");
   await waitFor("esc to stop", true);
   let frame = await ask("and what is two plus two?");
-  expect(frame).toMatch(/codex in the background \(\/tasks\)/);
+  expect(frame).toMatch(/codex in the background \(↓\)/);
   await type("/undo");
   await waitFor("Stop the delegated tasks");
 
@@ -1788,7 +1838,7 @@ test("claude goes on by itself when a command in the background is done", async 
   await type("LONG-IN-BACKGROUND please");
   await waitFor("claude in the background");
   await waitFor("esc to stop", true);
-  await type("/tasks");
+  tui.mockInput.pressArrow("down");
   await waitFor("→ claude · sleeps long");
   tui.mockInput.pressEnter();
   await waitFor("[x to stop]");

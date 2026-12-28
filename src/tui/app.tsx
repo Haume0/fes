@@ -9,7 +9,7 @@ import { AGENTS, findProgram, installAdapter, loginCommand, READ_ONLY_MODES, typ
 import type { Account } from "../agents.ts";
 import { Chat, DELEGATE } from "../chat.ts";
 import type { ChatState, Part, Task } from "../chat.ts";
-import { addProfile, createConversation, deleteConversation, listProfiles, listRecentConversations, moveConversation, renameConversation } from "../db.ts";
+import { addProfile, createConversation, deleteConversation, listProfiles, listPrompts, listRecentConversations, moveConversation, renameConversation } from "../db.ts";
 import type { Conversation, Profile } from "../db.ts";
 import { nameOf, profileNamed, readSettings, saveSettings, setRemoved } from "../settings.ts";
 import type { Settings } from "../settings.ts";
@@ -36,7 +36,7 @@ import { durationSince, shorten, TranscriptPart } from "./transcript.tsx";
 // Fes commands that open a setting of the agent, by the category ACP gives it.
 const SETTING_COMMANDS = { model: "model", effort: "thought_level", permissions: "mode" };
 
-type PickerKind = "use" | "account" | "logout" | "resume" | "path" | "rewind" | "config" | "ask" | "delegate" | "skill" | "tasks" | "folder" | "copy" | keyof typeof SETTING_COMMANDS;
+type PickerKind = "use" | "account" | "logout" | "resume" | "path" | "rewind" | "config" | "ask" | "delegate" | "skill" | "tasks" | "folder" | "copy" | "history" | keyof typeof SETTING_COMMANDS;
 type PickerItem = ListItem & { pick: () => void };
 
 const choicesOf = (option: SessionConfigOption | undefined): SessionConfigSelectOption[] =>
@@ -69,9 +69,10 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
   const [expanded, setExpanded] = useState<string | Uint8Array>();
   const inChat = !isReviewing && !expanded;
   const [showDetails, setShowDetails] = useState(false);
+  const [showTodos, setShowTodos] = useState(true);
   const [login, setLogin] = useState<Account>();
   // The key that does something when it is pressed again.
-  const [pressed, setPressed] = useState<"ctrl+c" | "tab" | "esc">();
+  const [pressed, setPressed] = useState<"ctrl+c" | "ctrl+d" | "tab" | "esc" | "esc to clear">();
   const input = useRef<TextareaRenderable>(null);
   const transcript = useRef<ScrollBoxRenderable>(null);
 
@@ -289,6 +290,7 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
       if (key.ctrl && key.name === "c") setIsReviewing(false);
       return;
     }
+    const canOpen = !picker && !request && !login && !state.aside;
     if (key.ctrl && key.name === "c") {
       key.preventDefault();
       if (login) setLogin(undefined);
@@ -301,6 +303,23 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
     } else if (key.ctrl && key.name === "o") {
       key.preventDefault();
       setShowDetails(!showDetails);
+    } else if (key.ctrl && key.name === "t") {
+      key.preventDefault();
+      setShowTodos(!showTodos);
+    } else if (canOpen && key.ctrl && key.name === "x") {
+      key.preventDefault();
+      setIsReviewing(true);
+    } else if (canOpen && key.ctrl && key.name === "r") {
+      key.preventDefault();
+      setPicker({ kind: "history", filter: input.current!.plainText });
+    } else if (canOpen && key.meta && key.name === "p") {
+      key.preventDefault();
+      setPicker({ kind: "model", filter: "" });
+    } else if (canOpen && key.ctrl && key.name === "d" && !input.current!.plainText) {
+      // With text it deletes the next letter, like in a shell.
+      key.preventDefault();
+      if (pressed === "ctrl+d") onExit(chat);
+      else flushSync(() => setPressed("ctrl+d"));
     } else if ((key.name === "pageup" || key.name === "pagedown") && request?.kind !== "permission" && !state.aside) {
       key.preventDefault();
       transcript.current?.scrollBy(key.name === "pageup" ? -0.5 : 0.5, "viewport");
@@ -353,7 +372,7 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
         ))}
       </scrollbox>
 
-      {inChat && <Status state={state} chat={chat} cwd={cwd} />}
+      {inChat && <Status state={state} chat={chat} cwd={cwd} showTodos={showTodos} />}
 
       {/* Not even hidden during a review or a login, because their keys would still answer. */}
       {inChat && !login && request?.kind === "permission" && <Permission key={request.id} {...request} />}
@@ -394,7 +413,7 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
         <Picker
           key={picker.kind}
           // The newest is at the bottom, next to the input, and up goes back in time.
-          startAtEnd={picker.kind === "resume" || picker.kind === "rewind"}
+          startAtEnd={picker.kind === "resume" || picker.kind === "history" || picker.kind === "rewind"}
           title={picker.kind === "use" ? "agent" : picker.kind === "rewind" ? "go back to before" : picker.kind === "folder" ? "it belongs to another folder" : picker.isEverywhere ? "resume in any project" : picker.kind}
           initialFilter={picker.filter}
           items={pickerItems(picker.kind)}
@@ -411,8 +430,13 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
         input={input}
         isActive={!request && !picker && !login && inChat && !state.aside}
         onSubmit={submit}
-        onReview={() => setIsReviewing(true)}
+        onTasks={() => state.tasks.length > 0 && setPicker({ kind: "tasks", filter: "", tasks: state.tasks })}
         onEscape={(isTwice) => {
+          if (input.current!.plainText) {
+            const clears = isTwice || pressed === "esc to clear";
+            if (clears) input.current!.setText("");
+            return flushSync(() => setPressed(clears ? undefined : "esc to clear"));
+          }
           const opens = isTwice || pressed === "esc";
           if (opens) openRewind();
           flushSync(() => setPressed(opens || state.parts.length === 0 ? undefined : "esc"));
@@ -446,6 +470,10 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
             <text fg={color.faint} flexShrink={0}>
               {pressed === "ctrl+c"
                 ? "Press ctrl+c again to leave"
+                : pressed === "ctrl+d"
+                ? "Press ctrl+d again to leave"
+                : pressed === "esc to clear"
+                ? "Press esc again to clear the input"
                 : pressed === "tab"
                   ? "Press tab again to choose the agent"
                   : pressed === "esc"
@@ -454,7 +482,7 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
             </text>
             {state.tasks.length > 0 && (
               <text fg={color.muted} flexGrow={1} flexShrink={0} {...onClick(() => inChat && !picker && !request && !login && setPicker({ kind: "tasks", filter: "", tasks: state.tasks }))}>
-                <span fg={color.agent(state.tasks[0]!.author)}>⬢</span> {state.tasks.length === 1 ? nameOf(state.tasks[0]!.author) : state.tasks.length} in the background (/tasks)
+                <span fg={color.agent(state.tasks[0]!.author)}>⬢</span> {state.tasks.length === 1 ? nameOf(state.tasks[0]!.author) : state.tasks.length} in the background (↓)
               </text>
             )}
             <text fg={color.faint} flexShrink={1} wrapMode="none" truncate>
@@ -569,6 +597,15 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
           return { name: code.trim().split("\n")[0]!, description: [language, `${lines} ${lines === 1 ? "line" : "lines"}`].filter(Boolean).join(" · "), pick: () => copyReply(code, "the code") };
         }),
       ];
+    }
+    if (kind === "history") {
+      return listPrompts(cwd).reverse().map((text) => ({
+        name: text.replaceAll("\n", " "),
+        pick: () => {
+          input.current!.setText(text);
+          input.current!.gotoBufferEnd();
+        },
+      }));
     }
     if (kind === "config") {
       const settings = readSettings();
@@ -731,7 +768,7 @@ function Shimmer({ text }: { text: string }) {
   );
 }
 
-function Status({ state, chat, cwd }: { state: ChatState; chat: Chat; cwd: string }) {
+function Status({ state, chat, cwd, showTodos }: { state: ChatState; chat: Chat; cwd: string; showTodos: boolean }) {
   const { color } = useTheme();
   const { plan, turnStartedAt, connection, opened, profile, requests, queue, canSteer, asked, aside, parts, isPrompting, isThinking, outputTokens } = state;
   const isBusy = turnStartedAt !== undefined || (connection === "opening" && opened.name === profile.name);
@@ -761,8 +798,9 @@ function Status({ state, chat, cwd }: { state: ChatState; chat: Chat; cwd: strin
           <text fg={color.text}>
             <span fg={color.muted}>⬢ </span>
             <strong>To-dos</strong> {open === 0 ? "all done" : `${open} left`}
+            <span fg={color.faint}> · ctrl+t to {showTodos ? "hide" : "show"}</span>
           </text>
-          {plan.map((entry, index) => (
+          {showTodos && plan.map((entry, index) => (
             <text key={index} paddingLeft={2} wrapMode="none" truncate fg={entry.status === "in_progress" ? color.text : color.faint}>
               {entry.status === "completed" ? "☒" : entry.status === "in_progress" ? "▣" : "☐"} {entry.content}
             </text>
@@ -817,7 +855,7 @@ function describeSession({ options, usage, parts }: ChatState) {
     settingName(options, "model"),
     settingName(options, "thought_level"),
     usage && usage.size > 0 && `${Math.round((usage.used / usage.size) * 100)}% context`,
-    editedFiles > 0 && `${editedFiles} ${editedFiles === 1 ? "file" : "files"} edited (↓)`,
+    editedFiles > 0 && `${editedFiles} ${editedFiles === 1 ? "file" : "files"} edited (ctrl+x)`,
   ];
   return facts.filter(Boolean).join(" · ");
 }

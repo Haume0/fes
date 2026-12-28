@@ -43,15 +43,20 @@ const SHORTCUTS = [
   ["!", "run a shell command"],
   ["ctrl+v", "paste an image"],
   ["↑", "take back queued messages or recall history"],
-  ["↓", "review the changes"],
+  ["↓", "see what runs in the background"],
+  ["ctrl+r", "search earlier messages"],
+  ["ctrl+x", "review the changes"],
   ["tab twice", "choose, add, rename or delete an agent or account"],
   ["shift+tab", "change the mode"],
+  ["alt+p", "choose the model"],
   ["ctrl+o", "show diffs and output"],
-  ["shift+enter, ctrl+j", "new line"],
+  ["ctrl+t", "hide or show the to-dos"],
+  ["ctrl+s", "put the draft aside until the next message is sent"],
+  ["\\ enter, shift+enter", "new line, also with ctrl+j"],
   ["ctrl+enter", "queue a follow-up until the reply ends"],
   ["esc", "stop the reply and send pending messages"],
-  ["esc twice", "go back to an earlier message"],
-  ["ctrl+c twice", "leave"],
+  ["esc twice", "clear the input, or go back to an earlier message"],
+  ["ctrl+c, ctrl+d twice", "leave"],
 ];
 
 type MenuItem = ListItem & { pick: () => void; complete: () => void };
@@ -62,7 +67,7 @@ export function Prompt({
   input,
   isActive,
   onSubmit,
-  onReview,
+  onTasks,
   onEscape,
   onSwitch,
   children,
@@ -72,7 +77,7 @@ export function Prompt({
   input: RefObject<TextareaRenderable | null>;
   isActive: boolean;
   onSubmit: (text: string, queueOnly?: boolean) => void;
-  onReview: () => void;
+  onTasks: () => void;
   onEscape: (isTwice: boolean) => void;
   onSwitch: () => void;
   children: ReactNode;
@@ -86,6 +91,8 @@ export function Prompt({
   const [dismissedAt, setDismissedAt] = useState("");
   const [showHelp, setShowHelp] = useState(false);
   const [files, setFiles] = useState<string[]>([]);
+  // A draft that waits until another message is sent.
+  const [stashed, setStashed] = useState("");
   const recalled = useRef<{ prompts: string[]; index: number; draft: string }>(undefined);
 
   const command = draft.match(/^\/(\S*)$/)?.[1]?.toLowerCase();
@@ -179,7 +186,8 @@ export function Prompt({
   function submit(text: string, queueOnly = false) {
     if (!text.trim()) return;
     recalled.current = undefined;
-    setInput("");
+    setInput(stashed);
+    setStashed("");
     if (text.trim() === "/help") return setShowHelp(true);
     onSubmit(text.trim(), queueOnly);
   }
@@ -244,12 +252,19 @@ export function Prompt({
       else if (showHelp) setShowHelp(false);
       else if (isWorking) chat.stop();
       // Many terminals send escape as the start of other keys, so two quick ones arrive as one key with alt.
-      else if (!draft) onEscape(key.meta);
+      else onEscape(key.meta);
       return;
     }
     if (key.name === "v" && key.ctrl) {
       key.preventDefault();
       return void pasteFromClipboard();
+    }
+    if (key.name === "s" && key.ctrl) {
+      key.preventDefault();
+      if (!draft && !stashed) return;
+      // Pressed with an empty input it brings the draft back.
+      setInput(draft ? "" : stashed);
+      return setStashed(draft);
     }
     if (menu.length > 0) return;
 
@@ -285,7 +300,7 @@ export function Prompt({
       recall(prompts[index] ?? draft);
     } else if (key.name === "down" && !draft) {
       key.preventDefault();
-      onReview();
+      onTasks();
     }
   });
 
@@ -302,7 +317,7 @@ export function Prompt({
           flexGrow={1}
           minHeight={1}
           maxHeight={8}
-          placeholder={isWorking ? "Add a follow-up" : state.parts.length > 0 ? "Reply" : "What are we doing?"}
+          placeholder={stashed ? "Your draft comes back after this message, or with ctrl+s" : isWorking ? "Add a follow-up" : state.parts.length > 0 ? "Reply" : "What are we doing?"}
           placeholderColor={color.faint}
           textColor={color.text}
           syntaxStyle={syntaxStyle}
@@ -315,7 +330,13 @@ export function Prompt({
           ]}
           onContentChange={handleChange}
           onPaste={handlePaste}
-          onSubmit={() => submit(input.current!.plainText)}
+          onSubmit={() => {
+            const { plainText, cursorOffset } = input.current!;
+            // For a terminal that does not tell shift+enter from enter.
+            if (!input.current!.getTextRange(0, cursorOffset).endsWith("\\")) return submit(plainText);
+            input.current!.deleteCharBackward();
+            input.current!.insertText("\n");
+          }}
         />
       </box>
       {menu.length > 0 ? (
