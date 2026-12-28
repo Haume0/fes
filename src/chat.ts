@@ -23,7 +23,7 @@ import { db, listLimits, listProfiles, saveLimits } from "./db.ts";
 import type { AgentSession, Conversation, Limits, Message, Profile, Turn } from "./db.ts";
 import { withHistory } from "./handoff.ts";
 import { imagesIn } from "./images.ts";
-import { readSettings, saveSettings } from "./settings.ts";
+import { nameOf, profileNamed, readSettings, saveSettings } from "./settings.ts";
 import { findSkill, mentionedSkills, readSkill, skillsOfOthers, withSkills } from "./skills.ts";
 import type { Skill } from "./skills.ts";
 import { nameFiles, takeSnapshot, undoTurns } from "./snapshots.ts";
@@ -289,7 +289,7 @@ export class Chat {
         await this.startWithOptions(profile, resumed.configOptions ?? []);
         return connection;
       } catch {
-        this.notice(`${profile.name} could not reopen its session and continues from the conversation history.`);
+        this.notice(`${nameOf(profile.name)} could not reopen its session and continues from the conversation history.`);
         this.forgetSession(profile);
       }
     }
@@ -378,7 +378,7 @@ export class Chat {
   // hears the answer with the next message, like everything else it missed.
   private async askAnother(text: string) {
     const [, name, question] = text.match(ASK)!;
-    const profile = listProfiles().find((other) => other.name === name)!;
+    const profile = listProfiles().find((other) => other.name === profileNamed(name!))!;
     this.save();
     this.stopped = false;
     this.agentIsUpToDate = false;
@@ -399,15 +399,15 @@ export class Chat {
         const history = db.query<Message, [number, number]>("SELECT * FROM messages WHERE conversation_id = ? AND id < ? ORDER BY id").all(this.conversation.id, promptId);
         const message = withHistory(history, `${ASKED}\n\n${withSkills(question!, mentionedSkills(this.conversation.cwd, question!))}`);
         const images = imagesIn(message);
-        if (images.length > 0 && !reader.capabilities?.promptCapabilities?.image) this.notice(`${profile.name} cannot see images.`);
+        if (images.length > 0 && !reader.capabilities?.promptCapabilities?.image) this.notice(`${nameOf(profile.name)} cannot see images.`);
         const { stopReason } = await reader.agent.request(methods.agent.session.prompt, { sessionId: reader.sessionId, prompt: [{ type: "text", text: message }, ...images] });
         // Codex ends its reply when it is not allowed to do something.
-        if (stopReason === "cancelled" && !this.stopped) this.notice(`${profile.name} wanted to change something and stopped, because with /ask it can only read.`);
+        if (stopReason === "cancelled" && !this.stopped) this.notice(`${nameOf(profile.name)} wanted to change something and stopped, because with /ask it can only read.`);
       }
       if (this.stopped) this.notice("Stopped");
     } catch (error) {
       this.showError(error);
-      if (LOGGED_OUT.test(errorText(error))) this.notice(`Log in to ${profile.name} first: switch to it with /use ${profile.name}.`);
+      if (LOGGED_OUT.test(errorText(error))) this.notice(`Log in to ${nameOf(profile.name)} first: switch to it with /use ${nameOf(profile.name)}.`);
     }
 
     this.asking = undefined;
@@ -450,7 +450,7 @@ export class Chat {
         task: asker.task,
         request: {
           sessionId: this.sessionId,
-          toolCall: { toolCallId: "", title: `${asker.name} wants to use the skill ${skill.name} of ${skill.from}` },
+          toolCall: { toolCallId: "", title: `${nameOf(asker.name)} wants to use the skill ${skill.name} of ${skill.from}` },
           options: [
             { optionId: "once", name: "Yes", kind: "allow_once" },
             { optionId: "always", name: "Yes, always in this folder", kind: "allow_always" },
@@ -479,9 +479,10 @@ export class Chat {
   }
 
   // The opened agent hands a task to another one. The answer is for the agent, and comes as soon as the other one works.
-  private async delegate({ agent: name, task, model }: DelegateArguments) {
+  private async delegate({ agent: named, task, model }: DelegateArguments) {
+    const name = profileNamed(named ?? "");
     const profile = listProfiles().find((other) => other.name === name);
-    if (!profile || !task) return `Not started. Name a task and one of these agents: ${listProfiles().map(({ name }) => name).join(", ")}`;
+    if (!profile || !task) return `Not started. Name a task and one of these agents: ${listProfiles().map(({ name }) => nameOf(name)).join(", ")}`;
     // After esc a call that was already on its way can still arrive.
     if (this.stopped || !(this.promptId ?? this.endOwnTurn)) return "Not started, because your turn has ended.";
     const { cwd } = this.conversation;
@@ -525,11 +526,11 @@ export class Chat {
         const models = modelsIn(configOptions ?? []);
         const plain = (text: string) => text.toLowerCase().replace(/[^a-z0-9.]/g, "");
         const match = models.find(({ name, value }) => [name, value].some((text) => plain(text) === plain(model))) ?? models.find(({ name, value }) => plain(`${name} ${value}`).includes(plain(model)));
-        if (!match) throw new Error(`${name} has no model "${model}". Its models: ${models.map(({ name }) => name).join(", ") || "it does not offer a choice"}`);
+        if (!match) throw new Error(`${nameOf(name)} has no model "${model}". Its models: ${models.map(({ name }) => name).join(", ") || "it does not offer a choice"}`);
         await agent.request(methods.agent.session.setConfigOption, { sessionId, configId: configOptions!.find(({ category }) => category === "model")!.id, value: match.value });
       }
       const images = imagesIn(task);
-      if (images.length > 0 && !connection.capabilities?.promptCapabilities?.image) this.notice(`${name} cannot see images.`);
+      if (images.length > 0 && !connection.capabilities?.promptCapabilities?.image) this.notice(`${nameOf(name)} cannot see images.`);
       if (this.isClosing || this.stops !== stops) throw new Error("The user stopped it.");
 
       const { close } = connection;
@@ -545,7 +546,7 @@ export class Chat {
       };
       const title = task.split("\n")[0]!;
       // Both can be the same agent with different models, so its name alone does not tell who did what.
-      const start: Part = { author: "fes", kind: "background", text: `${name} in the background: ${title}` };
+      const start: Part = { author: "fes", kind: "background", text: `${nameOf(name)} in the background: ${title}` };
       const stop = () => {
         isStopped = true;
         void agent.notify(methods.agent.session.cancel, { sessionId });
@@ -561,11 +562,11 @@ export class Chat {
         }
       };
       const ended = work().then(
-        () => end(isStopped ? `The user stopped ${name}: ${title}` : `${name} is done: ${title}`),
-        (error) => end(`${name} failed: ${errorText(error)}`),
+        () => end(isStopped ? `The user stopped ${nameOf(name)}: ${title}` : `${nameOf(name)} is done: ${title}`),
+        (error) => end(`${nameOf(name)} failed: ${errorText(error)}`),
       );
       this.delegated.set(id, { stop, ended });
-      return `${name} works on it now, in the background. Its report comes as a message when it is done. Tell the user in one sentence and end your turn, or go on with something else that does not touch its files.`;
+      return `${nameOf(name)} works on it now, in the background. Its report comes as a message when it is done. Tell the user in one sentence and end your turn, or go on with something else that does not touch its files.`;
     } catch (error) {
       await connection?.close();
       tools.stop();
@@ -595,7 +596,7 @@ export class Chat {
     const delegated = this.delegated.get(id);
     if (delegated) return delegated.stop();
     void this.connection?.agent.request<{ stopped: boolean }>("_session/async_task/stop", { sessionId: this.sessionId, asyncTaskId: id }).then(
-      ({ stopped }) => stopped || this.notice(`${this.state.opened.name} does not let this task be stopped on its own.`),
+      ({ stopped }) => stopped || this.notice(`${nameOf(this.state.opened.name)} does not let this task be stopped on its own.`),
       (error) => this.showError(error),
     );
   }
@@ -626,7 +627,7 @@ export class Chat {
     this.stopped = false;
     this.cursor = undefined;
     this.mayDelegate = false;
-    const text = reason || `${opened.name} goes on by itself`;
+    const text = reason || `${nameOf(opened.name)} goes on by itself`;
     this.set({ plan: [], asked: undefined, turnStartedAt: Date.now(), parts: [...this.state.parts, { author: "fes", kind: "background", text }] });
     const messageId = this.save();
     const saving = this.keepSaving();
@@ -671,7 +672,7 @@ export class Chat {
       const mode = configOptions?.find(({ category }) => category === "mode");
       const value = READ_ONLY_MODES[profile.agent]!;
       const changed = mode ? (await agent.request(methods.agent.session.setConfigOption, { sessionId, configId: mode.id, value })).configOptions : [];
-      if (changed.find(({ category }) => category === "mode")?.currentValue !== value) throw new Error(`${profile.name} has no mode that only reads, so it was not asked.`);
+      if (changed.find(({ category }) => category === "mode")?.currentValue !== value) throw new Error(`${nameOf(profile.name)} has no mode that only reads, so it was not asked.`);
       return { ...connection, sessionId };
     } catch (error) {
       await connection.close();
@@ -809,7 +810,7 @@ export class Chat {
         if (!/earlier reasoning|invalid_encrypted_content/.test(reason)) throw error;
         this.set({ parts: this.state.parts.slice(0, this.savedParts) });
         db.query("DELETE FROM messages WHERE conversation_id = ? AND id > ?").run(this.conversation.id, promptId);
-        this.notice(`${profile.name} cannot read the other account's session and continues from the conversation history.`);
+        this.notice(`${nameOf(profile.name)} cannot read the other account's session and continues from the conversation history.`);
         this.forgetSession(profile);
         await this.connection?.close();
         await this.open(profile);
@@ -856,10 +857,10 @@ export class Chat {
       .all(this.conversation.id, seen, promptId);
     // Agents only recognize a command at the very start of a message, so the history waits for the next one.
     const handsOver = unseen.length > 0 && !/^\/\S+(\s|$)/.test(text);
-    if (handsOver && !text.startsWith(REPORTED) && unseen.some(({ kind }) => kind === "text" || kind === "tool")) this.notice(`${profile.name} caught up on the conversation`);
+    if (handsOver && !text.startsWith(REPORTED) && unseen.some(({ kind }) => kind === "text" || kind === "tool")) this.notice(`${nameOf(profile.name)} caught up on the conversation`);
     const message = handsOver ? withHistory(unseen, text) : text;
     const images = imagesIn(message);
-    if (images.length > 0 && !this.connection!.capabilities?.promptCapabilities?.image) this.notice(`${profile.name} cannot see images.`);
+    if (images.length > 0 && !this.connection!.capabilities?.promptCapabilities?.image) this.notice(`${nameOf(profile.name)} cannot see images.`);
 
     const { stopReason } = await this.connection!.agent.request(methods.agent.session.prompt, {
       sessionId: this.sessionId,
@@ -1126,7 +1127,7 @@ export class Chat {
     if ((error as { code?: number }).code === QUOTA_EXCEEDED && listProfiles().length > 1) {
       const answer = (next: Profile | undefined) => {
         if (!next) return;
-        this.set({ queue: [`${profile.name} reached its usage limit. Continue my last request from where it stopped.`, ...this.state.queue] });
+        this.set({ queue: [`${nameOf(profile.name)} reached its usage limit. Continue my last request from where it stopped.`, ...this.state.queue] });
         this.use(next);
       };
       this.ask({ id: ++this.lastRequestId, kind: "limit", profile, resetsAt: (error as { data?: { resetsAt?: string } }).data?.resetsAt, answer });

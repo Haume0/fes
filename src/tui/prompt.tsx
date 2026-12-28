@@ -32,6 +32,7 @@ const FES_COMMANDS = [
   { name: "resume", alias: "continue", description: "Open or delete an earlier conversation in this folder" },
   { name: "cd", description: "Move this conversation to another folder, like /cd ../website" },
   { name: "rename", description: "Give this conversation a name" },
+  { name: "nick", description: "Give this agent or account another name, like /nick bob" },
   { name: "clear", alias: "new", description: "Start a new conversation" },
   { name: "help", description: "Show the shortcuts" },
   { name: "exit", alias: "quit", description: "Leave Fes" },

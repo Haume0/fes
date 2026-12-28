@@ -10,8 +10,23 @@ export type Settings = {
   startWith?: string;
   // By folder, the names of the skills that the agents there get without asking the user.
   allowedSkills: Record<string, string[]>;
+  // What the user calls an account, by its real name. Only shown, because its login and conversations hang on the real one.
+  nicks: Record<string, string>;
 };
 
 const SETTINGS_FILE = join(FES_HOME, "settings.json");
-export const readSettings = (): Settings => ({ followUp: "steer", notifications: true, allowedSkills: {}, ...(existsSync(SETTINGS_FILE) ? JSON.parse(readFileSync(SETTINGS_FILE, "utf8")) : {}) });
+export const readSettings = (): Settings => ({ followUp: "steer", notifications: true, allowedSkills: {}, nicks: {}, ...(existsSync(SETTINGS_FILE) ? JSON.parse(readFileSync(SETTINGS_FILE, "utf8")) : {}) });
 export const saveSettings = (settings: Settings) => writeFileSync(SETTINGS_FILE, `${JSON.stringify(settings, null, 2)}\n`);
+
+// Kept, because the names are drawn far too often to read the file for them.
+let { nicks } = readSettings();
+export const nameOf = (profile: string) => nicks[profile] ?? profile;
+// The other way around, for what the user or an agent writes. The real name keeps working.
+export const profileNamed = (name: string) => Object.keys(nicks).find((profile) => nicks[profile]!.toLowerCase() === name.toLowerCase()) ?? name;
+
+export function setNick(profile: string, nick: string) {
+  const settings = readSettings();
+  nicks = { ...settings.nicks, [profile]: nick };
+  if (nick === profile) delete nicks[profile];
+  saveSettings({ ...settings, nicks });
+}

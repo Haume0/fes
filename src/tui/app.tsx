@@ -11,7 +11,7 @@ import { Chat, DELEGATE } from "../chat.ts";
 import type { ChatState, Part, Task } from "../chat.ts";
 import { addProfile, createConversation, deleteConversation, listProfiles, listRecentConversations, moveConversation, renameConversation } from "../db.ts";
 import type { Conversation, Profile } from "../db.ts";
-import { readSettings, saveSettings } from "../settings.ts";
+import { nameOf, profileNamed, readSettings, saveSettings, setNick } from "../settings.ts";
 import type { Settings } from "../settings.ts";
 import { findSkill, listSkills } from "../skills.ts";
 import { deleteSnapshots, nameFiles } from "../snapshots.ts";
@@ -108,6 +108,19 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
       renameConversation(chat.conversation.id, argument.trim());
       return chat.notice(`This conversation is now called "${argument.trim()}"`);
     }
+    if (command === "nick") {
+      const { name } = state.profile;
+      const nick = argument.trim();
+      if (!nick) return chat.notice(`Write the name after the command, like /nick bob${nameOf(name) === name ? "" : `. /nick ${name} brings the old one back`}`);
+      // A single word, because /use, /ask and /delegate take it.
+      if (!/^[\p{L}\p{N}_-]{1,20}$/u.test(nick)) return chat.notice("A name is one word of up to 20 letters, numbers, - and _");
+      // Those mark who wrote a message, or belong to an account that exists or can be added later.
+      const isTaken = /^(user|fes|(claude|codex|opencode|antigravity)(-.*)?)$/i.test(nick) || profiles.some((other) => other.name === profileNamed(nick) && other.name !== name);
+      if (isTaken && nick !== name) return chat.notice(`${nick} is already the name of another one.`);
+      const before = nameOf(name);
+      setNick(name, nick);
+      return chat.notice(`${before} is now called ${nick}`);
+    }
     if (command === "cd") {
       if (isBusy) return chat.notice("Stop the reply with esc before moving the conversation.");
       if (isDelegating) return chat.notice("Stop the delegated tasks with /tasks before moving the conversation.");
@@ -128,7 +141,7 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
     if (command === "config" || command === "settings") return setPicker({ kind: "config", filter: "" });
     if (/^\/ask(\s|$)/.test(text)) {
       const [, name, question] = text.match(/^\/ask\s*(\S*)\s*([\s\S]*)$/)!;
-      const other = profiles.find((profile) => profile.name === name);
+      const other = profiles.find((profile) => profile.name === profileNamed(name!));
       if (!other) return setPicker({ kind: "ask", filter: "", question: text.slice(4).trim() });
       if (!READ_ONLY_MODES[other.agent]) return chat.notice(`${name} cannot be asked yet, because Fes cannot make sure that it only reads.`);
       if (question) return chat.send(text);
@@ -136,10 +149,10 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
     }
     if (command === "delegate") {
       const [, name, , task] = text.match(DELEGATE) ?? [];
-      if (profiles.some((profile) => profile.name === name)) return chat.send(text);
+      if (name && profiles.some((profile) => profile.name === profileNamed(name))) return chat.send(text);
       // Without a task or with an agent that does not exist, the pickers ask for the rest.
       const [, other, rest = ""] = text.match(/^\/delegate\s*(\S*)\s*([\s\S]*)$/)!;
-      const profile = profiles.find((profile) => profile.name === other);
+      const profile = profiles.find((profile) => profile.name === profileNamed(other!));
       if (profile) return void chooseModel(profile, rest);
       return setPicker({ kind: "delegate", filter: "", question: text.slice(9).trim() });
     }
@@ -151,13 +164,13 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
     if (command === "btw") {
       const question = text.slice(4).trim();
       if (!question) return chat.notice("Write the question after the command, like /btw what does this function do?");
-      if (!READ_ONLY_MODES[state.profile.agent]) return chat.notice(`${state.profile.name} cannot answer /btw yet, because Fes cannot make sure that it only reads.`);
+      if (!READ_ONLY_MODES[state.profile.agent]) return chat.notice(`${nameOf(state.profile.name)} cannot answer /btw yet, because Fes cannot make sure that it only reads.`);
       return chat.askAside(question);
     }
     if (command === "rewind" || command === "undo") return openRewind();
     if (command === "use" || command === "account" || command === "resume" || command === "path" || (command && command in SETTING_COMMANDS)) {
       const kind = command as PickerKind;
-      const filter = argument.toLowerCase();
+      const filter = (kind === "use" ? nameOf(argument) : argument).toLowerCase();
       const matches = pickerItems(kind).filter(({ name }) => name.toLowerCase().includes(filter));
       const match = matches.find(({ name }) => name.toLowerCase() === filter) ?? (matches.length === 1 ? matches[0] : undefined);
       // "/use codex" and "/model fable" say it all; the picker is for everything less clear.
@@ -171,16 +184,16 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
     const opened = { kind: "models" as const, profile, task };
     setPicker(opened);
     const start = (model: string) => {
-      const command = `/delegate ${profile.name} ${model}${task}`;
+      const command = `/delegate ${nameOf(profile.name)} ${model}${task}`;
       if (task) chat.send(command);
       else writeInput(command);
     };
     const models = await chat.modelsOf(profile).catch((error: Error) => {
-      chat.notice(`${profile.name} did not open: ${error.message}`);
+      chat.notice(`${nameOf(profile.name)} did not open: ${error.message}`);
       return [];
     });
     const items = [
-      { name: "Its own choice", description: `the model ${profile.name} starts with`, pick: () => start("") },
+      { name: "Its own choice", description: `the model ${nameOf(profile.name)} starts with`, pick: () => start("") },
       ...models.map(({ name, description }) => ({ name, description: description ?? undefined, pick: () => start(`(${name.replace(/[()]/g, "")}) `) })),
     ];
     // The user can have closed it while the agent opened, or opened it for another task.
@@ -255,7 +268,7 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
     if (!isAway.current || (isBusy && !request) || !readSettings().notifications) return;
     const news = request ? "is waiting for you" : state.connection === "failed" ? "stopped with an error" : "is done";
     // Other terminals at least get the bell, which most show on the tab or in the dock.
-    if (!renderer.triggerNotification(`${state.asked ?? asker} ${news}`, `Fes · ${basename(cwd)}`)) writeSync(1, "\x07");
+    if (!renderer.triggerNotification(`${nameOf(state.asked ?? asker)} ${news}`, `Fes · ${basename(cwd)}`)) writeSync(1, "\x07");
   }, [isBusy, request?.id]);
 
   useKeyboard((key) => {
@@ -310,6 +323,7 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
           <TranscriptPart
             key={index}
             part={part}
+            author={nameOf(part.author)}
             previous={state.parts[index - 1]}
             cwd={cwd}
             showDetails={showDetails}
@@ -339,7 +353,7 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
       )}
       {!request && !login && picker?.kind === "models" && (
         <Picker
-          title={`model of ${picker.profile.name}`}
+          title={`model of ${nameOf(picker.profile.name)}`}
           initialFilter=""
           items={picker.models ?? []}
           isOpening
@@ -380,7 +394,7 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
         <box visible={!isReviewing} flexDirection="column" flexShrink={0} paddingBottom={1}>
           <box flexDirection="row" height={1} justifyContent="space-between" columnGap={2}>
             <text fg={color.text} flexShrink={0}>
-              <span fg={color.agent(state.profile.name)}>⬢</span> {state.profile.name}
+              <span fg={color.agent(state.profile.name)}>⬢</span> {nameOf(state.profile.name)}
             </text>
             <text fg={color.muted} flexGrow={1} flexShrink={1} wrapMode="none" truncate>
               {describeSession(state)}
@@ -415,6 +429,11 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
     </box>
   );
 
+  // Another name does not tell which agent it is.
+  function describeProfile(name: string) {
+    return [nameOf(name) !== name && name, describeLimits(state.limits[name], name === state.opened.name)].filter(Boolean).join(" · ") || undefined;
+  }
+
   function pickerItems(kind: PickerKind): PickerItem[] {
     const newAccounts = (["claude", "codex"] as const)
       .filter(findProgram)
@@ -426,8 +445,8 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
     if (kind === "account") return newAccounts;
     if (kind === "use") {
       const agents = profiles.map((profile) => ({
-        name: profile.name,
-        description: describeLimits(state.limits[profile.name], profile.name === state.opened.name),
+        name: nameOf(profile.name),
+        description: describeProfile(profile.name),
         isCurrent: profile.name === state.profile.name,
         markColor: color.agent(profile.name, profile.name === state.profile.name),
         pick: () => chat.use(profile),
@@ -442,17 +461,17 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
       return profiles
         .filter(({ agent }) => READ_ONLY_MODES[agent])
         .map(({ name }) => ({
-          name,
-          description: describeLimits(state.limits[name], name === state.opened.name),
+          name: nameOf(name),
+          description: describeProfile(name),
           markColor: color.agent(name),
-          pick: () => (question ? chat.send(`/ask ${name} ${question}`) : writeInput(`/ask ${name} `)),
+          pick: () => (question ? chat.send(`/ask ${nameOf(name)} ${question}`) : writeInput(`/ask ${nameOf(name)} `)),
         }));
     }
     if (kind === "delegate") {
       const task = picker && "question" in picker ? (picker.question ?? "") : "";
       return profiles.map((profile) => ({
-        name: profile.name,
-        description: describeLimits(state.limits[profile.name], profile.name === state.opened.name),
+        name: nameOf(profile.name),
+        description: describeProfile(profile.name),
         markColor: color.agent(profile.name),
         pick: () => void chooseModel(profile, task),
       }));
@@ -471,7 +490,7 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
       return tasks.map(({ id, author, name }) => {
         const task = state.tasks.find((other) => other.id === id);
         return {
-          name: `${author} · ${name}`,
+          name: `${nameOf(author)} · ${name}`,
           description: task ? [durationSince(task.startedAt), task.activity].filter(Boolean).join(" · ") : "done",
           pick: () => task && chat.stopTask(id),
         };
@@ -521,7 +540,7 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
         },
         {
           name: "Start Fes with",
-          description: settings.startWith ?? "the agent you used last",
+          description: settings.startWith ? nameOf(settings.startWith) : "the agent you used last",
           // Goes through the agents and then back to the last used.
           pick: () => change({ startWith: profiles[profiles.findIndex(({ name }) => name === settings.startWith) + 1]?.name }),
         },
@@ -666,12 +685,12 @@ function Status({ state }: { state: ChatState }) {
         </text>
       ))}
       {turnStartedAt && !asked && !canSteer && queue.some((text) => !/^[!/]/.test(text)) && readSettings().followUp === "steer" && (
-        <text fg={color.accent}>{opened.name} cannot be steered, so this waits until the reply is done.</text>
+        <text fg={color.accent}>{nameOf(opened.name)} cannot be steered, so this waits until the reply is done.</text>
       )}
       {tasks.map(({ id, author, name, startedAt, activity }, index) => (
         <box key={id} flexDirection="row" height={1} columnGap={2}>
           <text fg={color.muted} flexShrink={0}>
-            <span fg={color.agent(author, tick % 2 === 0)}>⬢</span> {author} in the background {durationSince(startedAt)}
+            <span fg={color.agent(author, tick % 2 === 0)}>⬢</span> {nameOf(author)} in the background {durationSince(startedAt)}
           </text>
           <text fg={color.faint} flexGrow={1} flexShrink={1} wrapMode="none" truncate>
             {[name, activity].filter(Boolean).join(" · ")}
@@ -686,7 +705,7 @@ function Status({ state }: { state: ChatState }) {
       {isBusy && (
         <text fg={color.text}>
           <span fg={color.agent((turnStartedAt && asked) || profile.name, tick % 2 === 0)}>⬢ </span>
-          <strong>{requests.length > 0 ? "Waiting for you" : turnStartedAt ? (asked ? `${asked} is answering` : "Working") : `Opening ${profile.name}`}</strong>
+          <strong>{requests.length > 0 ? "Waiting for you" : turnStartedAt ? (asked ? `${nameOf(asked)} is answering` : "Working") : `Opening ${nameOf(profile.name)}`}</strong>
           {turnStartedAt && (
             <span fg={color.faint}>
               {" "}

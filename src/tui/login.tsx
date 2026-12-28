@@ -2,6 +2,7 @@ import { useKeyboard } from "@opentui/react";
 import { useEffect, useRef, useState } from "react";
 import { killTree, startLogin } from "../agents.ts";
 import type { Account } from "../agents.ts";
+import { nameOf } from "../settings.ts";
 import { useTheme } from "./theme.tsx";
 
 // The agent's own CLI does the login in the background; this only shows its link and passes on the code.
@@ -57,7 +58,7 @@ export function Login({ account, onCopy, onDone, onClose }: { account: Account; 
     <box flexDirection="column" border borderColor={color.muted} paddingX={1} gap={1} flexShrink={0}>
       <box flexDirection="row" height={1} justifyContent="space-between">
         <text fg={color.text}>
-          <strong>Log in to {account.name}</strong>
+          <strong>Log in to {nameOf(account.name)}</strong>
         </text>
         <text fg={color.faint}>esc</text>
       </box>
@@ -65,7 +66,7 @@ export function Login({ account, onCopy, onDone, onClose }: { account: Account; 
         <text fg={color.accent}>{output.trim().split("\n").at(-1)!.replace(/^.*prompted > /, "") || "The login did not finish."}</text>
       ) : link ? (
         <text fg={color.text}>
-          {`Log in on the page that opened in your browser, with the account you want for ${account.name}.\n`}
+          {`Log in on the page that opened in your browser, with the account you want for ${nameOf(account.name)}.\n`}
           <span fg={color.faint}>If the browser opens the wrong account, use the link in a private window.</span>
         </text>
       ) : (

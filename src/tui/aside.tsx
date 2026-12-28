@@ -2,6 +2,7 @@ import type { ScrollBoxRenderable } from "@opentui/core";
 import { useKeyboard, useTerminalDimensions } from "@opentui/react";
 import { useRef, useState } from "react";
 import type { Aside as AsideState } from "../chat.ts";
+import { nameOf } from "../settings.ts";
 import { useTheme } from "./theme.tsx";
 
 export function Aside({ author, question, answer, isAnswering, isError, onClose }: AsideState & { onClose: () => void }) {
@@ -36,7 +37,7 @@ export function Aside({ author, question, answer, isAnswering, isError, onClose 
           </box>
         </scrollbox>
       ) : (
-        <text fg={color.faint}>{isAnswering ? `${author} is answering…` : `${author} gave no answer.`}</text>
+        <text fg={color.faint}>{isAnswering ? `${nameOf(author)} is answering…` : `${nameOf(author)} gave no answer.`}</text>
       )}
       <text fg={color.faint}>{isAnswering ? "esc to cancel" : "↑↓ to scroll · space, enter or esc to close"}</text>
     </box>

@@ -5,7 +5,7 @@ import type { Account } from "./agents.ts";
 import { addProfile, createConversation, db, listProfiles, listRecentConversations } from "./db.ts";
 import type { Conversation } from "./db.ts";
 import { deleteOldSnapshots } from "./snapshots.ts";
-import { readSettings } from "./settings.ts";
+import { nameOf, readSettings } from "./settings.ts";
 import { update } from "./update.ts";
 
 const USAGE = `fes                       start a conversation in this folder
@@ -70,7 +70,7 @@ if (!profiles[0]) {
 }
 
 if (command === "profile list") {
-  console.log(profiles.map((profile) => profile.name).join("\n"));
+  console.log(profiles.map(({ name }) => (nameOf(name) === name ? name : `${name} (${nameOf(name)})`)).join("\n"));
   process.exit(0);
 }
 

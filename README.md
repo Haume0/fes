@@ -153,7 +153,7 @@ An extra account has its own login and shares the rest with the installed agent:
 - An MCP server that needs a login asks for it once per account.
 - A Claude Code `settings.json` with an API key in it is not shared, because the key would win over the account's login.
 - On Windows, files such as `CLAUDE.md` are copied to the account when the original changes, because linking them needs administrator rights.
-- For a name of your choice, run `fes profile add claude-work` outside the chat.
+- `/nick bob` gives the open account a name of your choice. It is only what Fes shows, so the login and the conversations stay.
 
 </details>
 
@@ -196,6 +196,7 @@ An extra account has its own login and shares the rest with the installed agent:
 | `/config` | the settings of Fes: what a message does while an agent works, notifications, and the agent Fes starts with |
 | `/cd ../website` | move the conversation and the agent to another folder; changes from before cannot be taken back after that |
 | `/rename checkout bug` | give the conversation a name for the `/resume` list |
+| `/nick bob` | call this agent or account `bob`, also in `/use`, `/ask` and `/delegate`; `/nick codex-2` takes it back |
 | `/account`, `/login` | add an account, log in to the current one again |
 | `/path` | see or change where an agent is installed |
 | `/diff` | review the changes |

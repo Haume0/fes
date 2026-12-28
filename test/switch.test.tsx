@@ -688,6 +688,38 @@ test("a reply is saved while it is still being written, and a notice does not sp
   expect(saved()[1]).not.toStartWith("The first");
 }, 60_000);
 
+test("an account gets another name", async () => {
+  const { tui, waitFor, type, ask } = await startFes({ profile: "codex" });
+  await ask("before the name");
+  await type("/nick codex-9");
+  await waitFor("codex-9 is already the name of another one");
+  await type("/nick bob");
+  const frame = await waitFor("codex is now called bob");
+  expect(frame.match(/⬢ bob/g)!.length).toBe(2);
+  expect(frame).not.toContain("⬢ codex");
+
+  await type("/use claude");
+  await waitFor("⬢ claude ");
+  await type("/ask bob WHO are you");
+  await waitFor("→ /ask bob");
+  await waitFor(`reply ${requests.length + 1}`);
+  await waitFor("Working", true);
+  await waitFor("answering", true);
+  expect(requests.at(-1)!.key).toBe("key-codex");
+  expect(requests.at(-1)!.body).toContain("[bob]");
+
+  delegateGate.resolve();
+  await type("/delegate bob paint it");
+  await waitFor("bob is done:");
+  await reportRead(waitFor);
+  await waitFor("Working", true);
+  await type("/use bob");
+  await waitFor("⬢ bob  ");
+  await type("/nick codex");
+  await waitFor("bob is now called codex");
+  expect(tui.captureCharFrame()).not.toContain("⬢ bob");
+}, 60_000);
+
 test("a conversation gets a name for the list, and loses it when it is deleted", async () => {
   const { db, listRecentConversations } = await import("../src/db.ts");
   const fes = await startFes();

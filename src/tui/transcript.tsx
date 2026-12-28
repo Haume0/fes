@@ -74,12 +74,15 @@ function Tool({ part, cwd, showDetails }: { part: Part; cwd: string; showDetails
 // Memoized because every streamed word changes the chat state, and a long conversation has hundreds of parts.
 export const TranscriptPart = memo(function TranscriptPart({
   part,
+  author,
   previous,
   cwd,
   showDetails,
   isStreaming,
 }: {
   part: Part;
+  // As the user calls it, so that a new name is drawn too.
+  author: string;
   previous: Part | undefined;
   cwd: string;
   showDetails: boolean;
@@ -139,7 +142,7 @@ export const TranscriptPart = memo(function TranscriptPart({
     <box flexDirection="column" flexShrink={0} marginTop={isToolRow && !isNewAuthor ? 0 : 1}>
       {isNewAuthor && (
         <text fg={color.muted} marginBottom={1}>
-          <span fg={color.agent(part.author)}>⬢</span> {part.author}
+          <span fg={color.agent(part.author)}>⬢</span> {author}
           {previous?.author === "user" && previous.text.startsWith("/ask ") && " · asked"}
         </text>
       )}

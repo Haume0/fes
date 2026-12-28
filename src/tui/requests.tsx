@@ -6,6 +6,7 @@ import type { AgentRequest } from "../chat.ts";
 import type { Limits, Profile } from "../db.ts";
 import { describeLimits, formatReset } from "./limits.ts";
 import { List } from "./list.tsx";
+import { nameOf } from "../settings.ts";
 import { useTheme } from "./theme.tsx";
 import { Diff } from "./transcript.tsx";
 
@@ -23,7 +24,7 @@ export function Permission({ request, task, content, answer }: Extract<AgentRequ
   return (
     <box flexDirection="column" border borderColor={color.accent} paddingX={1} gap={1} flexShrink={0}>
       <text fg={color.text}>
-        <strong>{task ? `Allow this for ${task.author}?` : "Allow this?"}</strong>
+        <strong>{task ? `Allow this for ${nameOf(task.author)}?` : "Allow this?"}</strong>
       </text>
       {/* A long command or plan scrolls, so that nothing is approved unseen and the options stay on screen. */}
       <scrollbox ref={body} flexGrow={0} flexShrink={0} height={Math.min(bodyHeight, Math.max(3, height - options.length - 16))}>
@@ -52,7 +53,7 @@ export function Permission({ request, task, content, answer }: Extract<AgentRequ
           if (Date.now() - openedAt > 500) answer({ outcome: { outcome: "selected", optionId: options[index]!.optionId } });
         }}
       />
-      <text fg={color.faint}>enter to choose · pgup/pgdn to scroll · esc to stop{task && ` ${task.author}`}</text>
+      <text fg={color.faint}>enter to choose · pgup/pgdn to scroll · esc to stop{task && ` ${nameOf(task.author)}`}</text>
     </box>
   );
 }
@@ -76,14 +77,14 @@ export function LimitReached({
   return (
     <box flexDirection="column" border borderColor={color.accent} paddingX={1} gap={1} flexShrink={0}>
       <text fg={color.text}>
-        <strong>{profile.name} reached its limit</strong>
+        <strong>{nameOf(profile.name)} reached its limit</strong>
         {resetsAt && <span fg={color.faint}> resets {formatReset(resetsAt)}</span>}
       </text>
       <List
         isNumbered
         items={[
-          ...others.map(({ name }) => ({ name: `Continue with ${name}`, description: describeLimits(limits[name], false), markColor: color.agent(name, false) })),
-          { name: `Stay on ${profile.name}`, markColor: color.agent(profile.name) },
+          ...others.map(({ name }) => ({ name: `Continue with ${nameOf(name)}`, description: describeLimits(limits[name], false), markColor: color.agent(name, false) })),
+          { name: `Stay on ${nameOf(profile.name)}`, markColor: color.agent(profile.name) },
         ]}
         // As with a permission, an enter meant for the input must not decide this.
         onPick={(index) => Date.now() - openedAt > 500 && answer(others[index])}
@@ -122,7 +123,7 @@ export function Question({ request, task, answer }: Extract<AgentRequest, { kind
     return (
       <box flexDirection="column" border borderColor={color.accent} paddingX={1} gap={1} flexShrink={0}>
         <text fg={color.text}>
-          {task && `${task.author}: `}
+          {task && `${nameOf(task.author)}: `}
           <strong>{request.message}</strong>
         </text>
         <List isNumbered items={[{ name: "Yes" }, { name: "No" }]} onPick={(index) => answer({ action: index === 0 ? "accept" : "decline" })} />
@@ -146,7 +147,7 @@ export function Question({ request, task, answer }: Extract<AgentRequest, { kind
   return (
     <box flexDirection="column" border borderColor={color.accent} paddingX={1} gap={1} flexShrink={0}>
       <text fg={color.text}>
-        {task && `${task.author}: `}
+        {task && `${nameOf(task.author)}: `}
         <strong>{description ?? request.message}</strong>
         {questions.length > 1 && (
           <span fg={color.faint}>
