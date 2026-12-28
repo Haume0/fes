@@ -51,6 +51,7 @@ const SHORTCUTS = [
   ["alt+p", "choose the model"],
   ["ctrl+o", "show diffs and output"],
   ["ctrl+t", "hide or show the to-dos"],
+  ["ctrl+b", "move the running command of Claude to the background"],
   ["ctrl+s", "put the draft aside until the next message is sent"],
   ["\\ enter, shift+enter", "new line, also with ctrl+j"],
   ["ctrl+enter", "queue a follow-up until the reply ends"],

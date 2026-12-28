@@ -306,6 +306,10 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
     } else if (key.ctrl && key.name === "t") {
       key.preventDefault();
       setShowTodos(!showTodos);
+    } else if (canOpen && key.ctrl && key.name === "b" && state.parts.some(({ status, isCommand }) => status === "running" && isCommand)) {
+      // Without a command it moves the cursor, like in a shell.
+      key.preventDefault();
+      chat.moveToBackground();
     } else if (canOpen && key.ctrl && key.name === "x") {
       key.preventDefault();
       setIsReviewing(true);

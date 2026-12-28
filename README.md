@@ -195,6 +195,7 @@ An extra account has its own login and shares the rest with the installed agent:
 | `ctrl+v` | paste an image; dragging an image file into the terminal works too. A long text is shown as `[Pasted text #1 +20 lines]` and sent in full |
 | `ctrl+o` | show diffs and command output in the conversation |
 | `ctrl+t` | hide or show the to-dos |
+| `ctrl+b` | move the running command of Claude Code to the background, so that it goes on by itself |
 | `ctrl+s` | put the draft aside; it comes back after the next message |
 | `alt+p` | choose the model |
 | `shift+enter`, `alt+enter`, `ctrl+j` or `\` and `enter` | new line |

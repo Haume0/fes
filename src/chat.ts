@@ -18,7 +18,7 @@ import type {
   UsageUpdate,
 } from "@agentclientprotocol/sdk/unstable";
 import type { BackgroundTask, ClaudeMessage } from "./agents.ts";
-import { connectAgent, killTree, loginCommand, READ_ONLY_MODES, sharedMcpServers } from "./agents.ts";
+import { connectAgent, killTree, loginCommand, READ_ONLY_MODES, RUNNING_COMMAND, sharedMcpServers } from "./agents.ts";
 import { db, listLimits, listProfiles, saveLimits } from "./db.ts";
 import type { AgentSession, Conversation, Limits, Message, Profile, Turn } from "./db.ts";
 import { withHistory } from "./handoff.ts";
@@ -655,6 +655,25 @@ export class Chat {
     }
     this.mayDelegate = false;
     this.turn = this.runTurn(message, `${REPORTED} ${message.text}\nCheck the result, and tell the user briefly what came out of it.`).then(() => this.sendQueued());
+  }
+
+  // The command goes on, and the agent with it.
+  moveToBackground() {
+    if (this.state.opened.agent !== "claude") return this.notice(`${nameOf(this.state.opened.name)} cannot move a running command to the background.`);
+    for (const { toolCallId } of this.state.parts.filter(({ status, isCommand }) => status === "running" && isCommand)) {
+      void this.moveCommand(toolCallId!).catch((error) => this.showError(error));
+    }
+  }
+
+  private async moveCommand(id: string) {
+    // Claude Code can only do it two or three seconds after the command started, and the key is often pressed before.
+    for (let attempt = 0; attempt < 10; attempt++) {
+      if (!this.state.parts.some(({ toolCallId, status }) => toolCallId === id && status === "running")) return;
+      const { stopped } = await this.connection!.agent.request<{ stopped: boolean }>("_session/async_task/stop", { sessionId: this.sessionId, asyncTaskId: `${RUNNING_COMMAND}${id}` });
+      if (stopped) return;
+      await Bun.sleep(500);
+    }
+    this.notice("This command cannot be moved to the background.");
   }
 
   stopTask(id: string) {

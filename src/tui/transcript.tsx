@@ -23,7 +23,7 @@ const duration = (ms: number) => {
 export const durationSince = (start: number) => duration(Date.now() - start);
 
 // Under a command that runs, with its last lines where the agent sends them before the end, which Claude does not.
-function Running({ startedAt, timeout, lines }: { startedAt: number; timeout?: number; lines: string[] }) {
+function Running({ startedAt, timeout, lines, canMove }: { startedAt: number; timeout?: number; lines: string[]; canMove: boolean }) {
   const { color } = useTheme();
   const [, setTick] = useState(0);
   useEffect(() => {
@@ -41,6 +41,7 @@ function Running({ startedAt, timeout, lines }: { startedAt: number; timeout?: n
       <text fg={color.faint} wrapMode="none" truncate>
         {lines.length === 0 ? "⎿ " : "  "}Running… {durationSince(startedAt)}
         {timeout && ` · timeout ${duration(timeout).replace(" 0s", "")}`}
+        {canMove && " · ctrl+b to run in the background"}
       </text>
     </box>
   );
@@ -93,7 +94,7 @@ function Tool({ part, cwd, showDetails }: { part: Part; cwd: string; showDetails
           {mark} {shorten(part.text, cwd).replaceAll("\n", " ")}
         </text>
       )}
-      {part.status === "running" && part.isCommand && part.startedAt && <Running startedAt={part.startedAt} timeout={part.timeout} lines={part.output === part.description ? [] : output.filter((line) => line.trim()).slice(-LIVE_LINES)} />}
+      {part.status === "running" && part.isCommand && part.startedAt && <Running startedAt={part.startedAt} timeout={part.timeout} lines={part.output === part.description ? [] : output.filter((line) => line.trim()).slice(-LIVE_LINES)} canMove={part.author.split("-")[0] === "claude"} />}
       {showDetails && !part.changes && output[0] && (
         <box border={["left"]} borderColor={color.border} marginLeft={2} paddingLeft={1} flexShrink={0}>
           <text fg={color.faint}>

@@ -83,6 +83,7 @@ const CLAUDE_TOOLS: Record<string, { name: string; input: unknown }> = {
   "EDIT-FILE": { name: "Edit", input: { file_path: join(cwd, "note.txt"), old_string: "hi", new_string: "GOLD-THREAD" } },
   "PLAN-IT": { name: "ExitPlanMode", input: {} },
   "RUN-IN-BACKGROUND": { name: "Bash", input: { command: "sleep 4", description: "sleeps", run_in_background: true } },
+  "SLOW-COMMAND": { name: "Bash", input: { command: "echo TICK && sleep 60", description: "sleeps slowly" } },
   "LONG-IN-BACKGROUND": { name: "Bash", input: { command: "echo TICK && sleep 400", description: "sleeps long", run_in_background: true } },
   "ASK-ME": {
     name: "AskUserQuestion",
@@ -984,6 +985,23 @@ test("a long pasted text is short in the input and sent in full", async () => {
   const { body } = requests.at(-1)!;
   expect(body).toContain(JSON.stringify(`look at ${long.join("\n")} and\nthis please`).slice(1, -1));
   expect(body).not.toContain("Pasted text");
+}, 60_000);
+
+test("a running command of claude moves to the background", async () => {
+  const { tui, waitFor, type } = await startFes();
+  await type("SLOW-COMMAND please");
+  await waitFor("ctrl+b to run in the background");
+  await Bun.sleep(1000);
+  tui.mockInput.pressKey("b", { ctrl: true });
+  await waitFor("claude in the background");
+  // Claude goes on without waiting for the command.
+  await waitFor("esc to stop", true);
+  tui.mockInput.pressArrow("down");
+  await waitFor("→ claude · sleeps slowly");
+  tui.mockInput.pressEnter();
+  await waitFor("│ TICK");
+  tui.mockInput.pressKey("x");
+  await waitFor("in the background", true);
 }, 60_000);
 
 test("conversations are deleted one after the other without a pause", async () => {

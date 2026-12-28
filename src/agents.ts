@@ -95,11 +95,22 @@ export function loginCommand(agent: Profile["agent"]) {
   return `${process.platform === "win32" ? "& " : ""}"${path}" ${login}`;
 }
 
+// Claude Code can move a running command to the background, but its adapter does not pass that on. So the request that
+// stops a background task also does this, for the id of a tool call after this. An adapter without these parts still starts.
+export const RUNNING_COMMAND = "fes-running-command:";
+const ADD_BACKGROUND = `
+const { ClaudeAcpAgent } = await import(new URL("v1/acp-agent.js", adapter)).catch(() => ({}));
+const stop = ClaudeAcpAgent?.prototype.stopAsyncTask;
+if (stop) ClaudeAcpAgent.prototype.stopAsyncTask = async function (params) {
+  if (!params.asyncTaskId.startsWith("${RUNNING_COMMAND}")) return stop.call(this, params);
+  return { stopped: await this.sessions[params.sessionId].query.backgroundTasks(params.asyncTaskId.slice(${RUNNING_COMMAND.length})) };
+};`;
+
 function agentCommand(agent: Profile["agent"]) {
   if (agent === "opencode" || agent === "antigravity") return [findProgram(agent) ?? AGENTS[agent].program, "acp"];
   // In the executable of Fes, execPath is Fes itself, and BUN_BE_BUN (see profileEnv) makes it the Bun inside it. The
   // adapter must not pass that on: Claude Code is such an executable too, and would also be just Bun.
-  return [process.execPath, "-e", "delete process.env.BUN_BE_BUN; await import(Bun.pathToFileURL(process.argv[1]))", "--", adapterFile(agent)];
+  return [process.execPath, "-e", `delete process.env.BUN_BE_BUN; const adapter = Bun.pathToFileURL(process.argv[1]); ${agent === "claude" ? ADD_BACKGROUND : ""} await import(adapter)`, "--", adapterFile(agent)];
 }
 
 // The adapters are not dependencies of the package: each brings its own copy of the agent as an optional package, over
