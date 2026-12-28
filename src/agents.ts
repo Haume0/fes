@@ -243,7 +243,7 @@ function readOnlyOpenCode() {
 }
 
 // What Claude Code runs in the background, such as a server, and "turn" for when it goes on by itself because of that.
-export type BackgroundTask = { sessionUpdate: string; asyncTaskId: string; name?: string; description?: string; taskType?: string; state?: string };
+export type BackgroundTask = { sessionUpdate: string; asyncTaskId: string; name?: string; description?: string; taskType?: string; state?: string; outputFilePath?: string };
 
 // The messages of Claude Code that count what it writes. ACP only has the size of the whole context.
 export type ClaudeMessage =

@@ -1,5 +1,6 @@
 import { flushSync, useKeyboard } from "@opentui/react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { onClick } from "./click.ts";
 import { useTheme } from "./theme.tsx";
 
 export type ListItem = { name: string; description?: string; input?: ReactNode; isCurrent?: boolean; isChecked?: boolean; markColor?: string; rename?: () => void; remove?: () => void };
@@ -72,7 +73,7 @@ export function List({
         const isSelected = first + row === index;
         const description = isSelected && isDeleting ? "Press ctrl+d again to delete" : item.description?.replaceAll("\n", " ");
         return (
-          <box key={first + row} flexDirection="row" height={1} onMouseDown={() => !item.input && onPick(first + row)}>
+          <box key={first + row} flexDirection="row" height={1} {...onClick(() => !item.input && onPick(first + row))}>
             <text width={2} flexShrink={0} fg={color.accent}>
               {isSelected ? "→" : " "}
             </text>

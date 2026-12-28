@@ -83,7 +83,7 @@ const CLAUDE_TOOLS: Record<string, { name: string; input: unknown }> = {
   "EDIT-FILE": { name: "Edit", input: { file_path: join(cwd, "note.txt"), old_string: "hi", new_string: "GOLD-THREAD" } },
   "PLAN-IT": { name: "ExitPlanMode", input: {} },
   "RUN-IN-BACKGROUND": { name: "Bash", input: { command: "sleep 4", description: "sleeps", run_in_background: true } },
-  "LONG-IN-BACKGROUND": { name: "Bash", input: { command: "sleep 400", description: "sleeps long", run_in_background: true } },
+  "LONG-IN-BACKGROUND": { name: "Bash", input: { command: "echo TICK && sleep 400", description: "sleeps long", run_in_background: true } },
   "ASK-ME": {
     name: "AskUserQuestion",
     input: { questions: [{ question: "Which color?", header: "Color", multiSelect: false, options: [{ label: "Red", description: "warm" }, { label: "Blue", description: "cold" }] }] },
@@ -1343,10 +1343,10 @@ test("a message sent while an agent works steers it, or waits when the user pref
   const send = frame.split("\n").findIndex((row) => row.includes("then LYCHEE"));
   expect(frame.split("\n")[send + 1]).toContain("[Send now]");
   await tui.mockMouse.click(frame.split("\n")[send + 1]!.indexOf("[Send now]") + 2, send + 1);
-  await waitFor("Stopped");
   await waitFor("→ then LYCHEE (now)", true);
   await waitFor("esc to stop", true);
-  expect(tui.captureCharFrame()).toMatch(/Stopped[^]*→ then LYCHEE[^]*reply \d+/);
+  expect(tui.captureCharFrame()).toMatch(/→ then LYCHEE[^]*reply \d+/);
+  expect(tui.captureCharFrame()).not.toContain("Stopped");
   expect(requests.at(-1)!.body).toContain("then LYCHEE");
   expect(requests.at(-1)!.body).not.toContain("PAPAYA");
   await type("/settings");
@@ -1687,7 +1687,7 @@ test("a task goes to another agent and the user goes on meanwhile", async () => 
   await waitFor("+1 -0");
   await waitFor("esc to stop", true);
   let frame = await ask("and what is two plus two?");
-  expect(frame).toMatch(/codex in the background \d+s +CODEX-WRITE a note +\/tasks/);
+  expect(frame).toMatch(/codex in the background \(\/tasks\)/);
   await type("/undo");
   await waitFor("Stop the delegated tasks");
 
@@ -1757,7 +1757,7 @@ test("a delegated task asks for itself, runs on the chosen model and can be stop
   tui.mockInput.pressEscape();
   await waitFor("ctrl+d to delete", true);
   await type("/tasks");
-  await waitFor("enter to stop");
+  await waitFor("enter to see or stop");
   delegateGate.resolve();
   await waitFor("claude-2 is done: look around");
   await reportRead(waitFor);
@@ -1774,7 +1774,7 @@ test("a delegated task asks for itself, runs on the chosen model and can be stop
 }, 60_000);
 
 test("claude goes on by itself when a command in the background is done", async () => {
-  const { waitFor, type, ask } = await startFes();
+  const { tui, waitFor, type, ask } = await startFes();
   await type("RUN-IN-BACKGROUND please");
   await waitFor("claude in the background");
   await waitFor("esc to stop", true);
@@ -1790,7 +1790,15 @@ test("claude goes on by itself when a command in the background is done", async 
   await waitFor("esc to stop", true);
   await type("/tasks");
   await waitFor("→ claude · sleeps long");
-  await type("");
+  tui.mockInput.pressEnter();
+  await waitFor("[x to stop]");
+  // The output so far, and not the command in the conversation.
+  expect(await waitFor("│ TICK")).toMatch(/sleeps long[^]*running \d+s/);
+  tui.mockInput.pressKey("x");
+  await waitFor("[x to stop]", true);
+  tui.mockInput.pressArrow("left");
+  await waitFor("done");
+  tui.mockInput.pressEscape();
   await waitFor("in the background", true);
 }, 60_000);
 

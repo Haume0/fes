@@ -1,10 +1,11 @@
 import { useTerminalDimensions } from "@opentui/react";
 import { structuredPatch } from "diff";
 import { basename, sep } from "node:path";
-import { memo, useState } from "react";
+import { memo, useEffect, useState } from "react";
 import type { FileChange, Part } from "../chat.ts";
 import { linkedImages } from "../images.ts";
 import { MENTION } from "../skills.ts";
+import { onClick } from "./click.ts";
 import { useTheme } from "./theme.tsx";
 
 const DETAIL_LINES = 20;
@@ -13,6 +14,28 @@ const hunksOf = ({ path, oldText, newText }: FileChange) => structuredPatch(path
 
 // Agents name files in full; inside the project the short path is easier to read.
 export const shorten = (text: string, cwd: string) => text.replaceAll(`${cwd}${sep}`, "");
+
+const duration = (ms: number) => {
+  const seconds = Math.floor(ms / 1000);
+  return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+};
+export const durationSince = (start: number) => duration(Date.now() - start);
+
+// Under a command that runs, because the agents do not send its output before it ends.
+function Running({ startedAt, timeout }: { startedAt: number; timeout?: number }) {
+  const { color } = useTheme();
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    const timer = setInterval(() => setTick((value) => value + 1), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  return (
+    <text fg={color.faint} wrapMode="none" truncate paddingLeft={4}>
+      ⎿ Running… {durationSince(startedAt)}
+      {timeout && ` · timeout ${duration(timeout).replace(" 0s", "")}`}
+    </text>
+  );
+}
 
 // Without line numbers: agents often send only the edited piece of a file, so the numbers would be wrong.
 export function Diff({ change, maxLines = Infinity }: { change: FileChange; maxLines?: number }) {
@@ -36,7 +59,7 @@ export function Diff({ change, maxLines = Infinity }: { change: FileChange; maxL
 
 function Tool({ part, cwd, showDetails }: { part: Part; cwd: string; showDetails: boolean }) {
   const { color } = useTheme();
-  const mark = part.status === "failed" ? "✗" : part.status === "running" ? "◌" : "·";
+  const mark = part.status === "failed" ? "✗" : part.status === "stopped" ? "■" : part.status === "running" ? "◌" : "·";
   const output = part.output?.trimEnd().split("\n") ?? [];
 
   return (
@@ -61,6 +84,7 @@ function Tool({ part, cwd, showDetails }: { part: Part; cwd: string; showDetails
           {mark} {shorten(part.text, cwd).replaceAll("\n", " ")}
         </text>
       )}
+      {part.status === "running" && part.isCommand && part.startedAt && <Running startedAt={part.startedAt} timeout={part.timeout} />}
       {showDetails && !part.changes && output[0] && (
         <box border={["left"]} borderColor={color.border} marginLeft={2} paddingLeft={1} flexShrink={0}>
           <text fg={color.faint}>
@@ -81,9 +105,7 @@ function Preview({ source, onExpand }: { source: string | Uint8Array; onExpand?:
   if (status === "failed") return <text fg={color.faint} paddingLeft={2}>{label} · Preview unavailable</text>;
   return (
     <box marginLeft={2} flexShrink={0} maxWidth={72} flexDirection="column"
-      onMouseDown={(event) => {
-        if (event.button === 0 && status === "ready") onExpand?.(source);
-      }}>
+      {...onClick(() => status === "ready" && onExpand?.(source))}>
       <image source={source} protocol="auto" fit="fit" width="100%" height={Math.max(3, Math.min(16, Math.floor(height * 0.4)))}
         onLoad={() => setStatus("ready")} onError={() => setStatus("failed")} />
       <text fg={color.faint} wrapMode="none" truncate>

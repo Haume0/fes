@@ -44,7 +44,12 @@ export type Part = {
   messageId?: string;
   isSteer?: boolean;
   isCommand?: boolean;
-  status?: "running" | "done" | "failed";
+  // Only of a tool that runs now, to show that it goes on. Claude says what a command is for and when it gives up.
+  startedAt?: number;
+  description?: string;
+  timeout?: number;
+  // Stopped by the user, which is no error and not shown as one.
+  status?: "running" | "done" | "failed" | "stopped";
   changes?: FileChange[];
   output?: string;
   images?: (string | Uint8Array)[];
@@ -55,7 +60,7 @@ export type Part = {
 export type Aside = { author: string; question: string; answer: string; isAnswering: boolean; isError?: boolean; isCommand?: boolean };
 
 // What goes on in the background: a task delegated to another agent, or a command that the agent left running.
-export type Task = { id: string; author: string; name: string; startedAt: number; activity?: string; isDelegated: boolean };
+export type Task = { id: string; author: string; name: string; startedAt: number; activity?: string; outputFile?: string; isDelegated: boolean };
 type AskingTask = Pick<Task, "id" | "author">;
 
 // The task is set when a delegated agent asks, and not the opened one.
@@ -472,7 +477,7 @@ export class Chat {
     const closing = reader?.close();
     this.switching = this.switching.then(() => closing);
     clearInterval(saving);
-    this.set({ turnStartedAt: undefined, parts: this.state.parts.map((part) => (part.status === "running" ? { ...part, status: "failed" } : part)) });
+    this.set({ turnStartedAt: undefined, parts: this.state.parts.map((part) => (part.status === "running" ? { ...part, status: this.stopped ? "stopped" : "failed" } : part)) });
     this.save();
   }
 
@@ -593,7 +598,7 @@ export class Chat {
       const end = async (result: string) => {
         for (const request of requests) this.set({ requests: this.state.requests.filter((other) => other !== request) });
         await this.takeTurnSnapshot();
-        this.finished.push({ parts: [start, ...parts.map((part): Part => (part.status === "running" ? { ...part, status: "failed" } : part))], result, isStopped });
+        this.finished.push({ parts: [start, ...parts.map((part): Part => (part.status === "running" ? { ...part, status: isStopped ? "stopped" : "failed" } : part))], result, isStopped });
         this.set({ tasks: this.state.tasks.filter((other) => other.id !== id) });
         this.sendQueued();
         await close();
@@ -657,7 +662,7 @@ export class Chat {
     );
   }
 
-  private receiveTask({ sessionUpdate, asyncTaskId: id, name, description, taskType, state }: BackgroundTask) {
+  private receiveTask({ sessionUpdate, asyncTaskId: id, name, description, taskType, state, outputFilePath }: BackgroundTask) {
     // An agent that is being closed can still tell something.
     if (this.state.connection !== "open") return;
     if (taskType === "turn") {
@@ -665,13 +670,15 @@ export class Chat {
       this.ownTurn = { id, reason: description ?? "" };
       this.sendQueued();
     } else if (sessionUpdate === "async_task_spawned") {
-      this.set({ tasks: [...this.state.tasks.filter((task) => task.id !== id), { id, author: this.state.opened.name, name: name ?? "Command", startedAt: Date.now(), isDelegated: false }] });
+      this.set({ tasks: [...this.state.tasks.filter((task) => task.id !== id), { id, author: this.state.opened.name, name: name ?? "Command", startedAt: Date.now(), outputFile: outputFilePath, isDelegated: false }] });
     } else if (state && state !== "running") {
       if (id === this.ownTurn?.id) {
         this.ownTurn = undefined;
         this.endOwnTurn?.();
       }
       this.set({ tasks: this.state.tasks.filter((task) => task.id !== id) });
+    } else if (outputFilePath) {
+      this.set({ tasks: this.state.tasks.map((task) => (task.id === id ? { ...task, outputFile: outputFilePath } : task)) });
     }
   }
 
@@ -701,7 +708,7 @@ export class Chat {
     if (this.stopped) this.notice("Stopped");
     const after = before && (await this.takeTurnSnapshot());
     clearInterval(saving);
-    this.set({ turnStartedAt: undefined, parts: this.state.parts.map((part) => (part.status === "running" ? { ...part, status: "failed" } : part)) });
+    this.set({ turnStartedAt: undefined, parts: this.state.parts.map((part) => (part.status === "running" ? { ...part, status: this.stopped ? "stopped" : "failed" } : part)) });
     const lastId = Math.max(messageId, this.save());
     const cursor = (this.agentIsUpToDate && this.cursor) || null;
     db.query("UPDATE turns SET after = ?, session_id = ?, cursor = ?, seen_message_id = ? WHERE message_id = ?").run(after ?? null, this.sessionId, cursor, lastId, this.promptId ?? messageId);
@@ -862,7 +869,7 @@ export class Chat {
       };
       await Promise.all([read(this.shell.stdout as ReadableStream), read(this.shell.stderr as ReadableStream)]);
       const exitCode = await this.shell.exited;
-      if (this.stopped) show(`${output.trimEnd()}\n(stopped)`, "failed");
+      if (this.stopped) show(`${output.trimEnd()}\n(stopped)`, "stopped");
       else show(exitCode === 0 ? output : `${output.trimEnd()}\n(exit code ${exitCode})`, exitCode === 0 ? "done" : "failed");
     } catch (error) {
       show(errorText(error), "failed");
@@ -908,7 +915,8 @@ export class Chat {
         await this.open(profile);
         await this.prompt(text, promptId);
       }
-      if (this.stopped) this.notice("Stopped");
+      // With "Send now" the message that comes next says it.
+      if (this.stopped && this.state.queue[0]?.delivery !== "now") this.notice("Stopped");
     } catch (error) {
       this.fail(error);
     }
@@ -929,7 +937,7 @@ export class Chat {
     clearInterval(saving);
     this.set({
       turnStartedAt: undefined,
-      parts: this.state.parts.map((part) => (part.status === "running" ? { ...part, status: "failed" } : part)),
+      parts: this.state.parts.map((part) => (part.status === "running" ? { ...part, status: this.stopped ? "stopped" : "failed" } : part)),
     });
     const lastId = Math.max(promptId, this.save());
     db.query("UPDATE turns SET after = ? WHERE message_id = ?").run(after ?? null, this.promptId);
@@ -1218,7 +1226,10 @@ export class Chat {
         return this.set({ isThinking: false, parts: withReply(this.state.parts, update, author, this.conversation.cwd, this.savedParts) });
       case "tool_call":
       case "tool_call_update": {
-        const parts = withTool(this.state.parts, update, author, this.conversation.cwd);
+        // The agent reports a tool that the user stopped as failed.
+        const parts = withTool(this.state.parts, update, author, this.conversation.cwd).map((part) =>
+          this.stopped && update.status === "failed" && part.toolCallId === update.toolCallId ? { ...part, status: "stopped" as const } : part,
+        );
         this.set({ isThinking: false, parts });
         // ACP cannot retract an accepted prompt. Keep it editable until the last parallel tool finishes.
         if (update.status !== "completed" && update.status !== "failed") return;
@@ -1362,6 +1373,7 @@ function withReply(parts: Part[], { content, messageId }: ContentChunk, author: 
 
 function withTool(parts: Part[], update: ToolCall | ToolCallUpdate, author: string, cwd: string): Part[] {
   const known = parts.findLast((part) => part.toolCallId === update.toolCallId);
+  const input = update.rawInput as { description?: unknown; timeout?: unknown } | null | undefined;
   // An update carries only what changed since the last one.
   const part: Part = {
     author,
@@ -1371,6 +1383,9 @@ function withTool(parts: Part[], update: ToolCall | ToolCallUpdate, author: stri
     status:
       update.status === "completed" ? "done" : update.status === "failed" ? "failed" : update.status ? "running" : (known?.status ?? "running"),
     isCommand: update.kind ? update.kind === "execute" : known?.isCommand,
+    startedAt: known?.startedAt ?? Date.now(),
+    description: typeof input?.description === "string" ? input.description : known?.description,
+    timeout: typeof input?.timeout === "number" ? input.timeout : known?.timeout,
     changes: known?.changes,
     output: known?.output,
     images: known?.images,
