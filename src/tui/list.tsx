@@ -36,8 +36,9 @@ export function List({
     // Digits, spaces and Enter belong to the answer while its row is being edited.
     if (items.length === 0 || editing >= 0) return;
     const isDelete = key.ctrl && key.name === "d" && items[index]!.remove !== undefined;
-    // A held key repeats, and would go on to delete one row after the other.
-    if (isDelete && Date.now() - deletedAt.current < 300) {
+    // A held key repeats, and would go on to delete one row after the other. It repeats about every 30 ms, while
+    // a longer limit would also swallow quick presses, and each of them would start it again.
+    if (isDelete && Date.now() - deletedAt.current < 100) {
       deletedAt.current = Date.now();
       return key.preventDefault();
     }
@@ -46,8 +47,9 @@ export function List({
     // Keys pressed quickly arrive together. Without the flush an enter right after an arrow
     // would pick the old row, which in a permission request means approving what was refused.
     if (isDelete && isDeleting) {
-      deletedAt.current = Date.now();
       items[index]!.remove!();
+      // After the delete, because the repeats that wait for a slow one arrive when it is done.
+      deletedAt.current = Date.now();
     } else if (key.name === "up") flushSync(() => setSelected((index - 1 + items.length) % items.length));
     else if (key.name === "down") flushSync(() => setSelected((index + 1) % items.length));
     else if (isNumbered && items[Number(key.name) - 1]) (onToggle ?? onPick)(Number(key.name) - 1);

@@ -902,6 +902,22 @@ test("a conversation can be deleted, also the open one", async () => {
   expect(count("messages WHERE text LIKE 'DELETE-%'")).toBe(0);
 }, 60_000);
 
+test("conversations are deleted one after the other without a pause", async () => {
+  const { db } = await import("../src/db.ts");
+  const fes = await startFes();
+  await fes.ask("QUICK-ONE question");
+  await fes.type("/clear");
+  await fes.waitFor("Opening", true);
+  await fes.ask("QUICK-TWO question");
+  await fes.type("/resume");
+  await fes.waitFor("ctrl+d to delete");
+  for (let i = 0; i < 4; i++) {
+    fes.tui.mockInput.pressKey("d", { ctrl: true });
+    await Bun.sleep(180);
+  }
+  expect(db.query("SELECT text FROM messages WHERE text LIKE 'QUICK-%'").all()).toEqual([]);
+}, 60_000);
+
 test("codex asks the user and not its automatic reviewer in read-only mode", async () => {
   // Codex starts like this by itself on Windows without its sandbox; elsewhere it takes these two settings.
   const config = join(homes.codex, "config.toml");
