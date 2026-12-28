@@ -163,6 +163,8 @@ const api = Bun.serve({
           ? { type: "response.output_item.done", item: { type: "function_call", id: "f1", call_id: "ask1", name: "request_user_input_async", arguments: JSON.stringify({ questions: [{ title: "Which color?", options: ["Red", "Blue"] }] }) } } :
         skill ? { type: "response.output_item.done", item: { type: "custom_tool_call", id: "c1", call_id: `call_${requests.length}`, name: "exec", input: `text(await tools.mcp__fes__skill(${JSON.stringify(skill)}))` } } :
         delegated ? { type: "response.output_item.done", item: { type: "custom_tool_call", id: "c1", call_id: `call_${requests.length}`, name: "exec", input: `text(await tools.mcp__fes__delegate(${JSON.stringify(delegated)}))` } } :
+        input.includes("CODEX-LIVE") && !input.includes("function_call_output")
+          ? { type: "response.output_item.done", item: { type: "function_call", id: "f1", call_id: "call_1", name: "exec_command", arguments: JSON.stringify({ cmd: "echo FIRST-LINE; sleep 4; echo LAST-LINE" }) } } :
         input.includes("CODEX-WRITE") && !input.includes("function_call_output")
           ? { type: "response.output_item.done", item: { type: "function_call", id: "f1", call_id: "call_1", name: "exec_command", arguments: JSON.stringify({ cmd: "echo hi > note.txt" }) } }
           : { type: "response.output_item.done", item: { type: "message", role: "assistant", id: "m1", content: [{ type: "output_text", text: reply }] } },
@@ -950,6 +952,20 @@ test("the keys of Claude Code do the same here", async () => {
   mockInput.pressKey("d", { ctrl: true });
   await waitFor("Press ctrl+d again to leave");
   await exit!();
+}, 60_000);
+
+test("codex shows the output of a command while it runs", async () => {
+  const { tui, waitFor, type } = await startFes({ profile: "codex" });
+  await type("CODEX-LIVE please");
+  await waitFor("Allow this?");
+  await Bun.sleep(600);
+  tui.mockInput.pressKey("1");
+  const frame = await waitFor("⎿ FIRST-LINE");
+  expect(frame).toMatch(/⎿ FIRST-LINE +\n +Running… \d+s/);
+  await waitFor("esc to stop", true);
+  await waitFor("⎿", true);
+  tui.mockInput.pressKey("o", { ctrl: true });
+  expect(await waitFor("│ LAST-LINE")).toContain("│ FIRST-LINE");
 }, 60_000);
 
 test("conversations are deleted one after the other without a pause", async () => {

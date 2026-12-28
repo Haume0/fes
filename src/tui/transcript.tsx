@@ -9,6 +9,7 @@ import { onClick } from "./click.ts";
 import { useTheme } from "./theme.tsx";
 
 const DETAIL_LINES = 20;
+const LIVE_LINES = 4;
 
 const hunksOf = ({ path, oldText, newText }: FileChange) => structuredPatch(path, path, oldText, newText, undefined, undefined, { context: 2 }).hunks;
 
@@ -21,8 +22,8 @@ const duration = (ms: number) => {
 };
 export const durationSince = (start: number) => duration(Date.now() - start);
 
-// Under a command that runs, because the agents do not send its output before it ends.
-function Running({ startedAt, timeout }: { startedAt: number; timeout?: number }) {
+// Under a command that runs, with its last lines where the agent sends them before the end, which Claude does not.
+function Running({ startedAt, timeout, lines }: { startedAt: number; timeout?: number; lines: string[] }) {
   const { color } = useTheme();
   const [, setTick] = useState(0);
   useEffect(() => {
@@ -30,10 +31,18 @@ function Running({ startedAt, timeout }: { startedAt: number; timeout?: number }
     return () => clearInterval(timer);
   }, []);
   return (
-    <text fg={color.faint} wrapMode="none" truncate paddingLeft={4}>
-      ⎿ Running… {durationSince(startedAt)}
-      {timeout && ` · timeout ${duration(timeout).replace(" 0s", "")}`}
-    </text>
+    <box flexDirection="column" paddingLeft={4} flexShrink={0}>
+      {lines.map((line, index) => (
+        <text key={index} fg={color.faint} wrapMode="none" truncate>
+          {index === 0 ? "⎿ " : "  "}
+          {line}
+        </text>
+      ))}
+      <text fg={color.faint} wrapMode="none" truncate>
+        {lines.length === 0 ? "⎿ " : "  "}Running… {durationSince(startedAt)}
+        {timeout && ` · timeout ${duration(timeout).replace(" 0s", "")}`}
+      </text>
+    </box>
   );
 }
 
@@ -84,7 +93,7 @@ function Tool({ part, cwd, showDetails }: { part: Part; cwd: string; showDetails
           {mark} {shorten(part.text, cwd).replaceAll("\n", " ")}
         </text>
       )}
-      {part.status === "running" && part.isCommand && part.startedAt && <Running startedAt={part.startedAt} timeout={part.timeout} />}
+      {part.status === "running" && part.isCommand && part.startedAt && <Running startedAt={part.startedAt} timeout={part.timeout} lines={part.output === part.description ? [] : output.filter((line) => line.trim()).slice(-LIVE_LINES)} />}
       {showDetails && !part.changes && output[0] && (
         <box border={["left"]} borderColor={color.border} marginLeft={2} paddingLeft={1} flexShrink={0}>
           <text fg={color.faint}>

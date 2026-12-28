@@ -770,7 +770,7 @@ function Shimmer({ text }: { text: string }) {
 
 function Status({ state, chat, cwd, showTodos }: { state: ChatState; chat: Chat; cwd: string; showTodos: boolean }) {
   const { color } = useTheme();
-  const { plan, turnStartedAt, connection, opened, profile, requests, queue, canSteer, asked, aside, parts, isPrompting, isThinking, outputTokens } = state;
+  const { plan, turnStartedAt, connection, opened, profile, requests, queue, canSteer, asked, aside, parts, isPrompting, isThinking, thought, outputTokens } = state;
   const isBusy = turnStartedAt !== undefined || (connection === "opening" && opened.name === profile.name);
   const [tick, setTick] = useState(0);
   useEffect(() => {
@@ -788,7 +788,7 @@ function Status({ state, chat, cwd, showTodos }: { state: ChatState; chat: Chat;
       ? "Working" // Fes itself is busy, such as with a snapshot or a "!" command.
       : last?.kind === "text" && last.author !== "user" && !isThinking
         ? "Writing"
-        : "Thinking";
+        : (isThinking && thought) || "Thinking";
   const open = plan.filter((entry) => entry.status !== "completed").length;
 
   return (

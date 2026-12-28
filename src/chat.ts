@@ -79,6 +79,8 @@ export type ChatState = {
   isPrompting: boolean;
   // The agent thinks since its last text or tool. What it thinks is not shown.
   isThinking: boolean;
+  // What Codex says it thinks about, as a short heading.
+  thought: string | undefined;
   // The agent that got the last message with /ask.
   asked: string | undefined;
   turnStartedAt: number | undefined;
@@ -210,6 +212,7 @@ export class Chat {
       canSteer: false,
       isPrompting: false,
       isThinking: false,
+      thought: undefined,
       asked: undefined,
       turnStartedAt: undefined,
       outputTokens: 0,
@@ -241,6 +244,7 @@ export class Chat {
   getState = () => this.state;
 
   private tokensBefore = 0;
+  private thoughts = "";
 
   private set(change: Partial<ChatState>) {
     // Every turn counts from zero, also one that is not a message, such as a "!" command.
@@ -1216,10 +1220,13 @@ export class Chat {
         }
         return;
       }
-      case "agent_thought_chunk":
-        // Thoughts arrive word by word, and only the first one changes what is shown.
-        if (!this.state.isThinking) this.set({ isThinking: true });
+      case "agent_thought_chunk": {
+        // Thoughts arrive word by word, and only the first one and a new heading change what is shown.
+        this.thoughts = `${this.state.isThinking ? this.thoughts : ""}${update.content.type === "text" ? update.content.text : ""}`;
+        const thought = [...this.thoughts.matchAll(/^\*\*(.+?)\*\*/gm)].at(-1)?.[1];
+        if (!this.state.isThinking || thought !== this.state.thought) this.set({ isThinking: true, thought });
         return;
+      }
       case "agent_message_chunk":
         // Keep draining a cancelled command until ACP acknowledges it, even after Esc.
         if (this.commandReply) return this.commandReply(update);
@@ -1405,6 +1412,9 @@ function withTool(parts: Part[], update: ToolCall | ToolCallUpdate, author: stri
       if (source) images.add(source);
     }
   }
+  // Codex sends the output of a command while it runs, and not again at the end.
+  const live = (update._meta?.terminal_output_delta as { data?: unknown } | undefined)?.data;
+  if (typeof live === "string") part.output = Bun.stripANSI(`${part.output ?? ""}${live}`).replaceAll("\r\n", "\n").slice(-SHELL_OUTPUT_LIMIT);
   if (update.content) {
     const changes = update.content.flatMap((item) =>
       item.type === "diff" ? [{ path: item.path, oldText: item.oldText ?? "", newText: item.newText }] : [],
