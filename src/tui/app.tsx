@@ -31,7 +31,7 @@ import { Rewind } from "./rewind.tsx";
 import { Setup } from "./setup.tsx";
 import { TaskDetails } from "./task.tsx";
 import { useTheme } from "./theme.tsx";
-import { durationSince, shorten, TranscriptPart } from "./transcript.tsx";
+import { durationSince, foldedLine, shorten, TranscriptPart } from "./transcript.tsx";
 
 // Fes commands that open a setting of the agent, by the category ACP gives it.
 const SETTING_COMMANDS = { model: "model", effort: "thought_level", permissions: "mode" };
@@ -370,6 +370,7 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
             previous={state.parts[index - 1]}
             cwd={cwd}
             showDetails={showDetails}
+            folded={showDetails ? undefined : foldedLine(state.parts, index)}
             isStreaming={isWorking && index === state.parts.length - 1}
             onExpand={!request && !picker && !login && !state.aside ? setExpanded : undefined}
           />

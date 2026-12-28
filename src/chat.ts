@@ -958,6 +958,11 @@ export class Chat {
     }
     const after = before && (await this.takeTurnSnapshot());
     clearInterval(saving);
+    // Marks the end of the work, and so the last message.
+    const seconds = Math.floor((Date.now() - this.state.turnStartedAt!) / 1000);
+    if (seconds >= 1 && !this.stopped && this.state.parts.at(-1)?.kind === "text") {
+      this.notice(`✻ Worked for ${seconds < 60 ? "" : `${Math.floor(seconds / 60)}m `}${seconds % 60}s · done ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`);
+    }
     this.set({
       turnStartedAt: undefined,
       parts: this.state.parts.map((part) => (part.status === "running" ? { ...part, status: this.stopped ? "stopped" : "failed" } : part)),

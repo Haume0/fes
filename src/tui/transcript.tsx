@@ -70,6 +70,8 @@ export function Diff({ change, maxLines = Infinity }: { change: FileChange; maxL
 function Tool({ part, cwd, showDetails }: { part: Part; cwd: string; showDetails: boolean }) {
   const { color } = useTheme();
   const mark = part.status === "failed" ? "✗" : part.status === "stopped" ? "■" : part.status === "running" ? "◌" : "·";
+  // What a command is for says more than the command while the user waits for it.
+  const command = part.status === "running" && part.isCommand && part.description ? `$ ${shorten(part.text, cwd).replaceAll("\n", " ")}` : undefined;
   const output = part.output?.trimEnd().split("\n") ?? [];
 
   return (
@@ -91,10 +93,10 @@ function Tool({ part, cwd, showDetails }: { part: Part; cwd: string; showDetails
         })
       ) : (
         <text fg={part.status === "failed" ? color.accent : part.status === "running" ? color.text : color.faint} wrapMode="none" truncate paddingLeft={2}>
-          {mark} {shorten(part.text, cwd).replaceAll("\n", " ")}
+          {mark} {command ? part.description : shorten(part.text, cwd).replaceAll("\n", " ")}
         </text>
       )}
-      {part.status === "running" && part.isCommand && part.startedAt && <Running startedAt={part.startedAt} timeout={part.timeout} lines={part.output === part.description ? [] : output.filter((line) => line.trim()).slice(-LIVE_LINES)} canMove={part.author.split("-")[0] === "claude"} />}
+      {part.status === "running" && part.isCommand && part.startedAt && <Running startedAt={part.startedAt} timeout={part.timeout} lines={[...(command ? [command] : []), ...(part.output === part.description ? [] : output.filter((line) => line.trim()).slice(-LIVE_LINES))]} canMove={part.author.split("-")[0] === "claude"} />}
       {showDetails && !part.changes && output[0] && (
         <box border={["left"]} borderColor={color.border} marginLeft={2} paddingLeft={1} flexShrink={0}>
           <text fg={color.faint}>
@@ -126,6 +128,20 @@ function Preview({ source, onExpand }: { source: string | Uint8Array; onExpand?:
   );
 }
 
+const isFolded = (part: Part | undefined) => part?.kind === "tool" && (!part.status || part.status === "done") && !part.changes && !part.images;
+
+// Tools in a row that are done become one line, so that the messages between them stand out. Undefined for a part that
+// is shown as it is, and empty for one that the line before stands for.
+export function foldedLine(parts: Part[], index: number) {
+  if (!isFolded(parts[index])) return undefined;
+  if (isFolded(parts[index - 1])) return "";
+  let end = index;
+  while (isFolded(parts[end])) end++;
+  const row = parts.slice(index, end);
+  if (row.length === 1) return undefined;
+  return row.every(({ isCommand }) => isCommand) ? `Ran ${row.length} shell commands` : `Used ${row.length} tools`;
+}
+
 // Memoized because every streamed word changes the chat state, and a long conversation has hundreds of parts.
 export const TranscriptPart = memo(function TranscriptPart({
   part,
@@ -133,6 +149,7 @@ export const TranscriptPart = memo(function TranscriptPart({
   previous,
   cwd,
   showDetails,
+  folded,
   isStreaming,
   onExpand,
 }: {
@@ -142,11 +159,13 @@ export const TranscriptPart = memo(function TranscriptPart({
   previous: Part | undefined;
   cwd: string;
   showDetails: boolean;
+  folded: string | undefined;
   isStreaming: boolean;
   onExpand?: (source: string | Uint8Array) => void;
 }) {
   const { color, syntaxStyle } = useTheme();
 
+  if (folded === "") return null;
   if (part.kind === "notice" || part.kind === "undo" || part.kind === "move" || part.kind === "background" || part.kind === "error") {
     return (
       <text marginTop={1} fg={part.kind === "error" ? color.accent : color.faint} flexShrink={0}>
@@ -205,10 +224,22 @@ export const TranscriptPart = memo(function TranscriptPart({
           {previous?.author === "user" && previous.text.startsWith("/ask ") && " · asked"}
         </text>
       )}
-      {part.kind === "tool" ? (
+      {folded ? (
+        <text fg={color.faint} paddingLeft={2}>
+          {folded} (ctrl+o)
+        </text>
+      ) : part.kind === "tool" ? (
         <Tool part={part} cwd={cwd} showDetails={showDetails} />
       ) : part.text ? (
-        <markdown content={part.text} streaming={isStreaming} syntaxStyle={syntaxStyle} fg={color.text} tableOptions={{ borderColor: color.border }} />
+        // The mark shows where a message starts, because its paragraphs look like those of the one before it.
+        <box flexDirection="row" flexShrink={0}>
+          <text width={2} flexShrink={0} fg={color.text}>
+            ●
+          </text>
+          <box flexDirection="column" flexGrow={1} flexShrink={1}>
+            <markdown content={part.text} streaming={isStreaming} syntaxStyle={syntaxStyle} fg={color.text} tableOptions={{ borderColor: color.border }} />
+          </box>
+        </box>
       ) : null}
       {part.status !== "running" && part.status !== "failed" && images.map((source, index) => (
         <Preview key={typeof source === "string" ? source : index} source={source} onExpand={onExpand} />
