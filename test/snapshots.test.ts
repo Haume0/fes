@@ -39,6 +39,7 @@ afterAll(async () => {
 
 test("takes back the turns of the agent and nothing of the user", async () => {
   for (const name of ["one.txt", "two.txt", "three.txt", "gone.txt", "[odd] şapka.txt"]) write(name, lines({}, "\r\n"));
+  write("unix.txt", lines());
   write("staged.txt", "start\n");
   await git`git -c core.safecrlf=false add -A && git commit -qm start`.quiet();
   write("staged.txt", "staged by the user\n");
@@ -49,6 +50,7 @@ test("takes back the turns of the agent and nothing of the user", async () => {
   await git`git init -q other`.quiet();
   const first = await turn(() => {
     for (const name of ["one.txt", "two.txt", "three.txt", "[odd] şapka.txt"]) write(name, lines({ 10: "agent " }, "\r\n"));
+    write("unix.txt", lines({ 10: "agent" }));
     rmSync(join(root, "gone.txt"));
     write("sub/new.txt", "trailing space \n");
     write("image.bin", new Uint8Array([0, 1, 2]));
@@ -67,7 +69,7 @@ test("takes back the turns of the agent and nothing of the user", async () => {
   write("later.txt", "user\n");
 
   const preview = (await undoTurns(join(root, "sub"), 1, [second, first], true))!;
-  expect(preview.undone.toSorted()).toEqual(["[odd] şapka.txt", "gone.txt", "image.bin", "one.txt", "sub/new.txt"]);
+  expect(preview.undone.toSorted()).toEqual(["[odd] şapka.txt", "gone.txt", "image.bin", "one.txt", "sub/new.txt", "unix.txt"]);
   expect(preview.kept.toSorted()).toEqual(["three.txt", "two.txt"]);
   expect(read("one.txt")).toContain("agent again");
 
@@ -77,6 +79,8 @@ test("takes back the turns of the agent and nothing of the user", async () => {
   expect(read("two.txt")).toBe(lines({ 10: "user" }, "\r\n"));
   expect(read("three.txt")).toBe(lines({ 10: "user", 20: "agent" }, "\r\n"));
   expect(read("gone.txt")).toBe(lines({}, "\r\n"));
+  // Every file keeps its own line endings, whatever core.autocrlf says.
+  expect(read("unix.txt")).toBe(lines());
   expect(read("[odd] şapka.txt")).toBe(lines({}, "\r\n"));
   expect(["image.bin", "sub/new.txt", "sub", "later.txt", "mine.txt", "big.bin", "ignored.txt"].filter((path) => existsSync(join(root, path)))).toEqual(["sub", "later.txt", "mine.txt", "big.bin", "ignored.txt"]);
 
@@ -84,7 +88,7 @@ test("takes back the turns of the agent and nothing of the user", async () => {
   const again = (await undoTurns(join(root, "sub"), 1, [undo], false))!;
   expect(again.kept).toEqual([]);
   expect(read("one.txt")).toBe(lines({ 10: "agent again", 30: "user" }, "\r\n"));
-  expect(read("sub/new.txt")).toBe("trailing space \r\n");
+  expect(read("sub/new.txt")).toBe("trailing space \n");
   expect(existsSync(join(root, "gone.txt"))).toBe(false);
 
   // What the user took back by hand is no reason to warn.

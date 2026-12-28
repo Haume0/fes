@@ -1,5 +1,5 @@
 import { $ } from "bun";
-import { copyFileSync, existsSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, parse, resolve } from "node:path";
 import { FES_HOME } from "./agents.ts";
@@ -62,6 +62,7 @@ export async function undoTurns(cwd: string, conversationId: number, turns: { be
     const changed = async (from: string, to: string) => paths(await git`git diff-tree -r --name-only --no-renames --ignore-submodules -z ${from} ${to}`.text());
     const applies = async (patch: ArrayBuffer, isCheck = false) => (await git`git apply --cached --whitespace=nowarn ${isCheck ? ["--check"] : []} - < ${new Response(patch)}`.nothrow()).exitCode === 0;
 
+    const tracked = new Set(paths(await git`git ls-files -z`.text()));
     const now = await writeTree(git, root);
     const kept = new Set<string>();
     for (const { before, after } of turns) {
@@ -80,7 +81,12 @@ export async function undoTurns(cwd: string, conversationId: number, turns: { be
     const target = (await git`git write-tree`.text()).trim();
     const undone = await changed(now, target);
     if (!isPreview && undone.length > 0) {
-      await git`git apply --whitespace=nowarn - < ${new Response(await diff(now, target))}`;
+      // With core.autocrlf, the default on Windows, git would write every file with CRLF, also one that has LF. A file that
+      // is gone comes back as git checks it out, or with LF when git does not know it, because agents write that.
+      const hasCrlf = (path: string) => (existsSync(join(root, path)) ? readFileSync(join(root, path)).includes("\r\n") : tracked.has(path));
+      const [crlf, lf] = [undone.filter(hasCrlf), undone.filter((path) => !hasCrlf(path))];
+      if (crlf.length > 0) await git`git apply --whitespace=nowarn - < ${new Response(await diff(now, target, crlf))}`;
+      if (lf.length > 0) await git`git -c core.autocrlf=false apply --whitespace=nowarn - < ${new Response(await diff(now, target, lf))}`;
       // Git deletes a folder that becomes empty, which can be the one Fes was started in.
       mkdirSync(cwd, { recursive: true });
     }
