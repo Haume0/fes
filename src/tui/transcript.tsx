@@ -1,7 +1,9 @@
+import { useTerminalDimensions } from "@opentui/react";
 import { structuredPatch } from "diff";
-import { sep } from "node:path";
-import { memo } from "react";
+import { basename, sep } from "node:path";
+import { memo, useState } from "react";
 import type { FileChange, Part } from "../chat.ts";
+import { linkedImages } from "../images.ts";
 import { MENTION } from "../skills.ts";
 import { useTheme } from "./theme.tsx";
 
@@ -71,6 +73,27 @@ function Tool({ part, cwd, showDetails }: { part: Part; cwd: string; showDetails
   );
 }
 
+function Preview({ source, onExpand }: { source: string | Uint8Array; onExpand?: (source: string | Uint8Array) => void }) {
+  const { color } = useTheme();
+  const { height } = useTerminalDimensions();
+  const [status, setStatus] = useState<"loading" | "ready" | "failed">("loading");
+  const label = typeof source === "string" ? basename(source) : "Image";
+  if (status === "failed") return <text fg={color.faint} paddingLeft={2}>{label} · Preview unavailable</text>;
+  return (
+    <box marginLeft={2} flexShrink={0} maxWidth={72} flexDirection="column"
+      onMouseDown={(event) => {
+        if (event.button === 0 && status === "ready") onExpand?.(source);
+      }}>
+      <image source={source} protocol="auto" fit="fit" width="100%" height={Math.max(3, Math.min(16, Math.floor(height * 0.4)))}
+        onLoad={() => setStatus("ready")} onError={() => setStatus("failed")} />
+      <text fg={color.faint} wrapMode="none" truncate>
+        <span fg={color.accent}>{status === "loading" ? "Loading · " : onExpand ? "[Expand] " : ""}</span>
+        {label}
+      </text>
+    </box>
+  );
+}
+
 // Memoized because every streamed word changes the chat state, and a long conversation has hundreds of parts.
 export const TranscriptPart = memo(function TranscriptPart({
   part,
@@ -79,6 +102,7 @@ export const TranscriptPart = memo(function TranscriptPart({
   cwd,
   showDetails,
   isStreaming,
+  onExpand,
 }: {
   part: Part;
   // As the user calls it, so that a new name is drawn too.
@@ -87,6 +111,7 @@ export const TranscriptPart = memo(function TranscriptPart({
   cwd: string;
   showDetails: boolean;
   isStreaming: boolean;
+  onExpand?: (source: string | Uint8Array) => void;
 }) {
   const { color, syntaxStyle } = useTheme();
 
@@ -129,7 +154,7 @@ export const TranscriptPart = memo(function TranscriptPart({
             {/* The group in the pattern puts every mention at an odd place. */}
             {part.text.split(MENTION).map((piece, index) => (index % 2 ? <span key={index} fg={color.accent}>{piece}</span> : piece))}
           </strong>
-          {part.isSteer && <span fg={color.faint}>{"\n"}sent right away (steer)</span>}
+          {part.isSteer && <span fg={color.faint}>{"\n"}sent after tool (steer)</span>}
         </text>
       </box>
     );
@@ -138,6 +163,7 @@ export const TranscriptPart = memo(function TranscriptPart({
   const isNewAuthor = previous?.author !== part.author;
   // Tools in a row read as one list; text gets air around it.
   const isToolRow = part.kind === "tool" && !part.changes && previous?.kind === "tool" && !previous.changes;
+  const images = part.images ?? (part.kind === "text" && part.text.includes("](") ? [...linkedImages(part.text, cwd)] : []);
   return (
     <box flexDirection="column" flexShrink={0} marginTop={isToolRow && !isNewAuthor ? 0 : 1}>
       {isNewAuthor && (
@@ -148,9 +174,12 @@ export const TranscriptPart = memo(function TranscriptPart({
       )}
       {part.kind === "tool" ? (
         <Tool part={part} cwd={cwd} showDetails={showDetails} />
-      ) : (
+      ) : part.text ? (
         <markdown content={part.text} streaming={isStreaming} syntaxStyle={syntaxStyle} fg={color.text} tableOptions={{ borderColor: color.border }} />
-      )}
+      ) : null}
+      {part.status !== "running" && part.status !== "failed" && images.map((source, index) => (
+        <Preview key={typeof source === "string" ? source : index} source={source} onExpand={onExpand} />
+      ))}
     </box>
   );
 });

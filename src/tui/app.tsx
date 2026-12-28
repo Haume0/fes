@@ -64,6 +64,8 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
   const state = useSyncExternalStore(chat.subscribe, chat.getState);
   const [picker, setPicker] = useState<{ kind: PickerKind; filter: string; question?: string; isEverywhere?: boolean; conversation?: Conversation; tasks?: Task[] } | { kind: "models"; profile: Profile; task: string; models?: PickerItem[] } | { kind: "setup"; agent: Profile["agent"] } | { kind: "name"; profile: Profile } | { kind: "message"; message: Part }>();
   const [isReviewing, setIsReviewing] = useState(false);
+  const [expanded, setExpanded] = useState<string | Uint8Array>();
+  const inChat = !isReviewing && !expanded;
   const [showDetails, setShowDetails] = useState(false);
   const [login, setLogin] = useState<Account>();
   // The key that does something when it is pressed again.
@@ -93,7 +95,7 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
     openConversation({ ...conversation, cwd: folder });
   }
 
-  function submit(text: string) {
+  function submit(text: string, queueOnly = false) {
     transcript.current?.scrollTo(transcript.current.scrollHeight);
 
     const [, command, argument = ""] = text.match(/^\/(\S+)\s*([\s\S]*)$/) ?? [];
@@ -147,7 +149,7 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
     if (command === "skill") {
       const [, name = "", request = ""] = text.match(/^\/skill\s+(\S+)\s*([\s\S]*)$/) ?? [];
       const skill = findSkill(cwd, name);
-      return skill ? chat.send(`${skill.mention} ${request}`.trim()) : setPicker({ kind: "skill", filter: name, question: request });
+      return skill ? chat.send(`${skill.mention} ${request}`.trim(), queueOnly) : setPicker({ kind: "skill", filter: name, question: request });
     }
     if (command === "btw") {
       const question = text.slice(4).trim();
@@ -165,7 +167,7 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
       if (filter && match) return match.isCurrent ? undefined : match.pick();
       return setPicker({ kind, filter: argument });
     }
-    chat.send(text);
+    chat.send(text, queueOnly);
   }
 
   async function chooseModel(profile: Profile, task: string) {
@@ -269,6 +271,13 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
   }, [isBusy, request?.id]);
 
   useKeyboard((key) => {
+    if (expanded) {
+      if (key.name === "escape" || (key.ctrl && key.name === "c")) {
+        key.preventDefault();
+        setExpanded(undefined);
+      }
+      return;
+    }
     // The review has its own keys; esc there must not stop the agent behind it.
     if (isReviewing) {
       if (key.ctrl && key.name === "c") setIsReviewing(false);
@@ -313,7 +322,15 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
   return (
     <box flexDirection="column" width="100%" height="100%" paddingX={2} paddingTop={1}>
       {isReviewing && <Review cwd={cwd} parts={state.parts} waiting={request && asker} onClose={() => setIsReviewing(false)} />}
-      <scrollbox ref={transcript} visible={!isReviewing} flexGrow={1} stickyScroll stickyStart="bottom" scrollbarOptions={{ visible: false }} contentOptions={{ flexDirection: "column" }}>
+      {expanded && (
+        <box flexGrow={1} flexDirection="column" onMouseDown={(event) => { if (event.button === 0) setExpanded(undefined); }}>
+          <image source={expanded} fit="fit" width="100%" height={Math.max(1, height - 3)} />
+          <text fg={color.muted} wrapMode="none" truncate>
+            <span fg={color.accent}>esc or click to close</span> · {typeof expanded === "string" ? basename(expanded) : "Image"}
+          </text>
+        </box>
+      )}
+      <scrollbox ref={transcript} visible={inChat} flexGrow={1} stickyScroll stickyStart="bottom" scrollbarOptions={{ visible: false }} contentOptions={{ flexDirection: "column" }}>
         <Header profile={state.profile} session={session} cwd={cwd} />
         {state.parts.length === 0 && <Home cwd={cwd} rows={Math.min(8, height - 19)} />}
         {state.parts.map((part, index) => (
@@ -325,16 +342,17 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
             cwd={cwd}
             showDetails={showDetails}
             isStreaming={isWorking && index === state.parts.length - 1}
+            onExpand={!request && !picker && !login && !state.aside ? setExpanded : undefined}
           />
         ))}
       </scrollbox>
 
-      {!isReviewing && <Status state={state} />}
+      {inChat && <Status state={state} chat={chat} />}
 
       {/* Not even hidden during a review or a login, because their keys would still answer. */}
-      {!isReviewing && !login && request?.kind === "permission" && <Permission key={request.id} {...request} />}
-      {!isReviewing && !login && request?.kind === "question" && <Question key={request.id} {...request} />}
-      {!isReviewing && !login && request?.kind === "limit" && <LimitReached key={request.id} {...request} profiles={profiles} limits={state.limits} />}
+      {inChat && !login && request?.kind === "permission" && <Permission key={request.id} {...request} />}
+      {inChat && !login && request?.kind === "question" && <Question key={request.id} {...request} />}
+      {inChat && !login && request?.kind === "limit" && <LimitReached key={request.id} {...request} profiles={profiles} limits={state.limits} />}
       {login && <Login key={login.name} account={login} onCopy={copy} onDone={() => finishLogin(login)} onClose={() => setLogin(undefined)} />}
       {!request && !login && picker?.kind === "setup" && (
         <Setup
@@ -370,12 +388,12 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
           onEverywhere={picker.kind === "resume" ? () => setPicker({ ...picker, isEverywhere: !picker.isEverywhere }) : undefined}
         />
       )}
-      {!isReviewing && !request && !login && !picker && state.aside && <Aside {...state.aside} onClose={() => chat.closeAside()} />}
+      {inChat && !request && !login && !picker && state.aside && <Aside {...state.aside} onClose={() => chat.closeAside()} />}
       <Prompt
         chat={chat}
         state={state}
         input={input}
-        isActive={!request && !picker && !login && !isReviewing && !state.aside}
+        isActive={!request && !picker && !login && inChat && !state.aside}
         onSubmit={submit}
         onReview={() => setIsReviewing(true)}
         onEscape={(isTwice) => {
@@ -389,7 +407,7 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
           flushSync(() => setPressed(pressed === "tab" ? undefined : "tab"));
         }}
       >
-        <box visible={!isReviewing} flexDirection="column" flexShrink={0} paddingBottom={1}>
+        <box visible={inChat} flexDirection="column" flexShrink={0} paddingBottom={1}>
           <box flexDirection="row" height={1} justifyContent="space-between" columnGap={2}>
             <text fg={color.text} flexShrink={0}>
               <span fg={color.agent(state.profile.name)}>⬢</span> {nameOf(state.profile.name)}
@@ -559,7 +577,8 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
     }
     if (kind === "resume") {
       const isEverywhere = picker && "isEverywhere" in picker && picker.isEverywhere;
-      return listRecentConversations(isEverywhere ? undefined : cwd).map((conversation) => ({
+      // Only the picker reads from the bottom. --continue still needs the newest conversation first.
+      return listRecentConversations(isEverywhere ? undefined : cwd).reverse().map((conversation) => ({
         name: conversation.title.replaceAll("\n", " "),
         description: [isEverywhere && conversation.cwd.replace(homedir(), "~"), timeAgo(conversation.updated_at), conversation.profile].filter(Boolean).join(" · "),
         isCurrent: conversation.id === chat.conversation.id,
@@ -635,6 +654,7 @@ function Picker({
         <List
           key={`${title} ${filter}`}
           items={visible}
+          startAtEnd={!!onEverywhere}
           onPick={(index) => {
             onClose();
             // Reopening what is already open would run two agents on the same session.
@@ -651,7 +671,7 @@ const durationSince = (start: number) => {
   return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
 };
 
-function Status({ state }: { state: ChatState }) {
+function Status({ state, chat }: { state: ChatState; chat: Chat }) {
   const { color } = useTheme();
   const { plan, turnStartedAt, connection, opened, profile, requests, queue, canSteer, asked, aside, tasks } = state;
   const isBusy = turnStartedAt !== undefined || (connection === "opening" && opened.name === profile.name);
@@ -681,12 +701,7 @@ function Status({ state }: { state: ChatState }) {
           ))}
         </box>
       )}
-      {queue.map((text, index) => (
-        <text key={index} fg={color.faint} wrapMode="none" truncate>
-          → {text.replaceAll("\n", " ")} (next)
-        </text>
-      ))}
-      {turnStartedAt && !asked && !canSteer && queue.some((text) => !/^[!/]/.test(text)) && readSettings().followUp === "steer" && (
+      {turnStartedAt && !asked && !canSteer && queue.some(({ text }) => !/^[!/]/.test(text)) && readSettings().followUp === "steer" && (
         <text fg={color.accent}>{nameOf(opened.name)} cannot be steered, so this waits until the reply is done.</text>
       )}
       {tasks.map(({ id, author, name, startedAt, activity }, index) => (
@@ -712,11 +727,28 @@ function Status({ state }: { state: ChatState }) {
             <span fg={color.faint}>
               {" "}
               {durationSince(turnStartedAt)}
-              {requests.length === 0 && !aside && " · esc to stop"}
+              {requests.length === 0 && !aside && (queue.length ? " · esc to stop and send · ↑ to edit" : " · esc to stop")}
             </span>
           )}
         </text>
       )}
+      {queue.map(({ text, delivery }, index) => (
+        <box key={index} flexDirection="column" flexShrink={0}>
+          <box flexDirection="row" height={1} columnGap={1}>
+            <text fg={color.muted} wrapMode="none" truncate flexShrink={1} flexGrow={1}>
+              → {text.replaceAll("\n", " ")} ({delivery})
+            </text>
+            <text fg={color.muted} flexShrink={0} onMouseDown={(event) => { if (event.button === 0) chat.removeQueued(index); }}>
+              [×]
+            </text>
+          </box>
+          {chat.canSendNow(text) && (
+            <text fg={color.accent} marginLeft={2} alignSelf="flex-start" onMouseDown={(event) => { if (event.button === 0) chat.sendNow(index); }}>
+              [Send now]
+            </text>
+          )}
+        </box>
+      ))}
     </box>
   );
 }

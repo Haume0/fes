@@ -96,6 +96,14 @@ db.run(`CREATE TABLE IF NOT EXISTS images (
   data BLOB NOT NULL
 )`);
 
+// Previews stay out of the message text: only images attached by the user go to another agent.
+// SQLite keeps a local path as TEXT and an inline ACP image as a BLOB.
+db.run(`CREATE TABLE IF NOT EXISTS message_images (
+  message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+  source BLOB NOT NULL
+)`);
+db.run("CREATE INDEX IF NOT EXISTS images_of_message ON message_images(message_id)");
+
 export type Profile = { name: string; agent: "claude" | "codex" | "opencode" | "antigravity" };
 export type Conversation = { id: number; cwd: string; profile: string };
 export type Message = { id: number; author: string; kind: "text" | "tool" | "shell" | "undo" | "move" | "background"; text: string };

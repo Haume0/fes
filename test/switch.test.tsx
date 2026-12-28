@@ -10,6 +10,7 @@ import { delimiter, join } from "node:path";
 const root = realpathSync(mkdtempSync(join(tmpdir(), "fes-test-")));
 const isWindows = process.platform === "win32";
 const cwd = join(root, "project");
+const preview = join(cwd, "Fes screenshot.png");
 const bin = join(root, "bin");
 // Stands in for the user's installed agents: their homes, and a PATH with the binaries.
 const homes = { claude: join(root, "installed-claude"), codex: join(root, "installed-codex"), opencode: join(root, "config/opencode"), antigravity: join(root, "installed-antigravity") };
@@ -24,6 +25,8 @@ Object.assign(process.env, {
   XDG_CONFIG_HOME: join(root, "config"),
   XDG_DATA_HOME: join(root, "data"),
   OPENAI_API_KEY: "shell-key",
+  // Codex can otherwise start a remote plugin clone that keeps the test directory locked on Windows.
+  GIT_ALLOW_PROTOCOL: "file",
   PATH: `${bin}${delimiter}${process.env.PATH}`,
 });
 
@@ -74,6 +77,7 @@ const slowReply = (message: object) => {
 };
 
 const CLAUDE_TOOLS: Record<string, { name: string; input: unknown }> = {
+  "READ-SCREENSHOT": { name: "Read", input: { file_path: preview } },
   "CREATE-FILE": { name: "Write", input: { file_path: join(cwd, "note.txt"), content: "hi\n" } },
   "CREATE-OTHER": { name: "Write", input: { file_path: join(cwd, "other.txt"), content: "other\n" } },
   "EDIT-FILE": { name: "Edit", input: { file_path: join(cwd, "note.txt"), old_string: "hi", new_string: "GOLD-THREAD" } },
@@ -138,6 +142,7 @@ const api = Bun.serve({
     if (pathname.endsWith("/responses")) {
       if (JSON.stringify(body.input).includes("SLOW-ANSWER")) await Bun.sleep(6000);
       const input = JSON.stringify(body.input);
+      if (input.includes("send_user_message_question_reply")) await Bun.sleep(1000);
       if (!input.includes("focus only on creating a title")) requests.push({ key, model: body.model, body: input, tools: JSON.stringify(body.tools) });
       const resetsAt = Math.floor(Date.now() / 1000) + 3600;
       if (key === limitedKey) {
@@ -150,6 +155,12 @@ const api = Bun.serve({
       const skill = !/"type":"(custom_tool|function)_call_output"/.test(JSON.stringify(body.input.at(-1))) && skillCall(body.input.findLast((item: { role?: string }) => item.role === "user"));
       return sse([
         { type: "response.created", response: { id: "r1" } },
+        input.includes("LINK-SCREENSHOT")
+          ? { type: "response.output_item.done", item: { type: "message", role: "assistant", id: "m1", content: [{ type: "output_text", text: `[Screen](${preview})` }] } } :
+        input.includes("VIEW-SCREENSHOT") && !input.includes('"call_id":"view1"')
+          ? { type: "response.output_item.done", item: { type: "custom_tool_call", id: "c1", call_id: "view1", name: "exec", input: `image((await tools.view_image({path:${JSON.stringify(preview)}})).image_url)` } } :
+        input.includes("ASK-LATER") && !input.includes('"call_id":"ask1"') && !input.includes("send_user_message_question_reply")
+          ? { type: "response.output_item.done", item: { type: "function_call", id: "f1", call_id: "ask1", name: "request_user_input_async", arguments: JSON.stringify({ questions: [{ title: "Which color?", options: ["Red", "Blue"] }] }) } } :
         skill ? { type: "response.output_item.done", item: { type: "custom_tool_call", id: "c1", call_id: `call_${requests.length}`, name: "exec", input: `text(await tools.mcp__fes__skill(${JSON.stringify(skill)}))` } } :
         delegated ? { type: "response.output_item.done", item: { type: "custom_tool_call", id: "c1", call_id: `call_${requests.length}`, name: "exec", input: `text(await tools.mcp__fes__delegate(${JSON.stringify(delegated)}))` } } :
         input.includes("CODEX-WRITE") && !input.includes("function_call_output")
@@ -490,9 +501,9 @@ test("the input behaves like Claude Code's", async () => {
 
   await mockInput.typeText("?");
   await fes.waitFor("shift+tab");
-  await fes.waitFor("earlier messages");
+  await fes.waitFor("recall history");
   await mockInput.typeText("draft");
-  await fes.waitFor("earlier messages", true);
+  await fes.waitFor("recall history", true);
 
   mockInput.pressArrow("up");
   await fes.waitFor("│ → second message");
@@ -669,6 +680,8 @@ test("the changes can be reviewed while the agent works, without answering it", 
   expect(frame).not.toContain("Reply");
   fes.tui.mockInput.pressEscape();
   await fes.waitFor("Reply");
+  // The rewind test needs to create this file from scratch.
+  rmSync(join(cwd, "note.txt"), { force: true });
 }, 60_000);
 
 test("a reply is saved while it is still being written, and a notice does not split it", async () => {
@@ -794,10 +807,10 @@ test("a conversation can be deleted, also the open one", async () => {
 
   // The first press only asks, and moving away takes it back.
   await fes.type("/resume");
-  await fes.waitFor("ctrl+d to delete");
+  expect(await fes.waitFor("ctrl+d to delete")).toMatch(/DELETE-OLD question[^]*→ ⬢ DELETE-OPEN question/);
   fes.tui.mockInput.pressKey("d", { ctrl: true });
   await fes.waitFor("Press ctrl+d again to delete");
-  fes.tui.mockInput.pressArrow("down");
+  fes.tui.mockInput.pressArrow("up");
   await fes.waitFor("Press ctrl+d again to delete", true);
   expect(count("messages WHERE conversation_id = ?", old)).toBeGreaterThan(0);
 
@@ -854,6 +867,35 @@ test("claude can ask the user a question", async () => {
   await fes.waitFor("Waiting for you", true);
   await fes.waitFor("Working", true);
   expect(requests.at(-1)!.body).toContain("Blue");
+}, 60_000);
+
+test("an answer to codex after its turn starts a visible turn that can be stopped", async () => {
+  const fes = await startFes({ profile: "codex" });
+  await fes.type("ASK-LATER");
+  await fes.waitFor("Type your own answer");
+  await fes.waitFor("Waiting for you", true);
+  await fes.waitFor("Working", true);
+  const previous = requests.length;
+  fes.tui.mockInput.pressArrow("down");
+  fes.tui.mockInput.pressEnter();
+  await fes.waitFor("Working");
+  await fes.waitFor("Working", true);
+  expect(requests.length).toBe(previous + 1);
+  expect(requests.at(-1)!.body).toContain("Blue");
+  await fes.exit();
+
+  const next = await startFes({ profile: "codex" });
+  await next.type("ASK-LATER");
+  await next.waitFor("Type your own answer");
+  await next.waitFor("Waiting for you", true);
+  next.tui.mockInput.pressEnter();
+  await next.waitFor("Working");
+  await next.type("change the color");
+  await next.waitFor("→ change the color (steer)");
+  next.tui.mockInput.pressEscape();
+  await next.waitFor("Stopped");
+  await next.waitFor("Working", true);
+  expect(requests.at(-1)!.body).toContain("change the color");
 }, 60_000);
 
 test("the chosen model is used and survives a switch", async () => {
@@ -972,6 +1014,57 @@ test.skipIf(isWindows)("a shell command runs without the agent, which hears abou
   fes.tui.mockInput.pressArrow("up");
   fes.tui.mockInput.pressArrow("up");
   await fes.waitFor("→ !sleep 47 & sleep 48");
+}, 60_000);
+
+test("an image viewed by Codex appears in the transcript and on resume", async () => {
+  await Bun.write(preview, Bun.file(join(import.meta.dir, "../docs/fes.png")));
+  const fes = await startFes({ profile: "codex" });
+  await fes.type("VIEW-SCREENSHOT");
+  await fes.waitFor("[Expand] Fes screenshot.png");
+  await fes.waitFor("Working", true);
+  await fes.tui.mockInput.typeText("keep this draft");
+  const frame = await fes.waitFor("keep this draft");
+  const rows = frame.split("\n");
+  const row = rows.findIndex((line) => line.includes("[Expand]"));
+  const x = rows[row]!.indexOf("[Expand]") + 2;
+  await fes.tui.mockMouse.click(x, row);
+  expect(await fes.waitFor("esc or click to close")).not.toContain("keep this draft");
+  fes.tui.mockInput.pressEscape();
+  await fes.waitFor("keep this draft");
+  await fes.tui.mockMouse.click(x, row - 5);
+  await fes.waitFor("esc or click to close");
+  await fes.tui.mockMouse.click(20, 10);
+  await fes.waitFor("keep this draft");
+  await fes.exit();
+  const resumed = await startFes({ continue: true });
+  resumed.tui.resize(48, 22);
+  await resumed.waitFor("[Expand] Fes screenshot.png");
+}, 60_000);
+
+test("an image in a local Markdown link opens even with spaces in the path", async () => {
+  await Bun.write(preview, Bun.file(join(import.meta.dir, "../docs/fes.png")));
+  const fes = await startFes({ profile: "codex" });
+  await fes.type("LINK-SCREENSHOT");
+  await fes.waitFor("[Expand] Fes screenshot.png");
+  const { previewPath } = await import("../src/images.ts");
+  expect(previewPath("https://example.org/example.png", cwd)).toBeUndefined();
+  expect(previewPath("//example.org/share/file.png", cwd)).toBeUndefined();
+  expect(previewPath("Fes%20screenshot.png", cwd)).toBe(preview);
+}, 60_000);
+
+test("an image read by Claude stays in Fes when switching agents", async () => {
+  await Bun.write(preview, Bun.file(join(import.meta.dir, "../docs/fes.png")));
+  const fes = await startFes();
+  await fes.type("READ-SCREENSHOT");
+  await fes.waitFor("reply ");
+  await fes.waitFor("Working", true);
+  await fes.waitFor("[Expand] Image");
+  await fes.exit();
+  const resumed = await startFes({ continue: true });
+  await resumed.waitFor("[Expand] Image");
+  await resumed.use("codex");
+  await resumed.ask("What happened?");
+  expect(requests.at(-1)!.body).not.toContain("data:image/png;base64,");
 }, 60_000);
 
 test("an image reaches the agent, and the next one after a switch", async () => {
@@ -1116,21 +1209,18 @@ test("a message sent while an agent works steers it, or waits when the user pref
   await type("SLOW-REPLY please");
   await waitFor("The first ha");
   await type("also say KIWI");
-  const steered = await waitFor("→ also say KIWI");
-  expect(steered).toMatch(/→ also say KIWI\s+sent right away \(steer\)/);
-  expect(steered).not.toContain("(next)");
+  // A text-only reply has no tool boundary, so the message stays editable until the reply ends.
+  await waitFor("→ also say KIWI (steer)");
   await waitFor("The first half and the rest.");
   await waitFor("Working", true);
   let frame = tui.captureCharFrame();
   expect(requests.at(-1)!.body).toContain("also say KIWI");
-  // The sentence that was being written stays in one piece, above the message, and the answer comes below it.
   expect(frame).toMatch(/The first half and the rest\.[^]*→ also say KIWI[^]*reply \d+/);
 
-  // It can be gone back to like any other message, so both parts of the reply have their own copies of the files.
   const { db } = await import("../src/db.ts");
   const turns = db.query<{ before: string; after: string; cursor: string }, []>("SELECT * FROM turns ORDER BY message_id DESC LIMIT 2").all();
   expect(turns.every(({ before, after }) => before && after)).toBe(true);
-  expect(turns.map(({ cursor }) => cursor !== null)).toEqual([true, false]);
+  expect(turns.every(({ cursor }) => cursor !== null)).toBe(true);
   await goBack(0, "Conversation only");
   await waitFor("Opening", true);
   expect(tui.captureCharFrame()).toContain("The first half and the rest.");
@@ -1149,11 +1239,53 @@ test("a message sent while an agent works steers it, or waits when the user pref
   await type("then LYCHEE");
   frame = await waitFor("→ then LYCHEE (next)");
   expect(frame).not.toContain("cannot be steered");
+  await type("discard PAPAYA");
+  frame = await waitFor("→ discard PAPAYA (next)");
+  const rows = frame.split("\n");
+  const discard = rows.findIndex((row) => row.includes("discard PAPAYA"));
+  await tui.mockMouse.click(rows[discard]!.indexOf("[×]") + 1, discard);
+  frame = await waitFor("discard PAPAYA", true);
+  const send = frame.split("\n").findIndex((row) => row.includes("then LYCHEE"));
+  expect(frame.split("\n")[send + 1]).toContain("[Send now]");
+  await tui.mockMouse.click(frame.split("\n")[send + 1]!.indexOf("[Send now]") + 2, send + 1);
+  await waitFor("Stopped");
+  await waitFor("→ then LYCHEE (now)", true);
+  await waitFor("Working", true);
+  expect(tui.captureCharFrame()).toMatch(/Stopped[^]*→ then LYCHEE[^]*reply \d+/);
+  expect(requests.at(-1)!.body).toContain("then LYCHEE");
+  expect(requests.at(-1)!.body).not.toContain("PAPAYA");
   await type("/settings");
   await waitFor("queue · a message waits");
   tui.mockInput.pressEnter();
   await waitFor("steer · a message reaches");
 }, 60_000);
+
+test("claude reads a waiting message after its tool", () => steersAfterTool("claude", "READ-SCREENSHOT"), 60_000);
+test("codex reads a waiting message after its tool", () => steersAfterTool("codex", "VIEW-SCREENSHOT"), 60_000);
+
+async function steersAfterTool(agent: string, tool: string) {
+  await Bun.write(preview, Bun.file(join(import.meta.dir, "../docs/fes.png")));
+  const { tui, waitFor, type } = await startFes({ profile: agent });
+  const count = requests.length;
+  await type(`${tool}, not WAIT-A-BIT`);
+  await waitFor("Working");
+  await Bun.sleep(1000);
+  await type("also say KIWI");
+  await waitFor("→ also say KIWI (steer)");
+  tui.mockInput.pressArrow("up");
+  await waitFor("│ → also say KIWI");
+  await waitFor("(steer)", true);
+  tui.mockInput.pressEnter();
+  await waitFor("→ also say KIWI (steer)");
+  await tui.mockInput.typeText("later PAPAYA");
+  tui.mockInput.pressEnter({ ctrl: true });
+  await waitFor("→ later PAPAYA (next)");
+  await waitFor("PAPAYA (next)", true);
+  await waitFor("Working", true);
+  expect(tui.captureCharFrame()).toMatch(/→ also say KIWI\s+sent after tool \(steer\)[^]*reply \d+[^]*→ later PAPAYA[^]*reply \d+/);
+  expect(requests.slice(count).some(({ body }) => body.includes("KIWI") && !body.includes("PAPAYA"))).toBe(true);
+  expect(requests.at(-1)!.body).toContain("PAPAYA");
+}
 
 test("claude is steered in the middle of a reply", () => steers("claude"), 60_000);
 test("codex is steered in the middle of a reply", () => steers("codex"), 60_000);
@@ -1174,17 +1306,17 @@ async function steers(agent: string) {
   expect(tui.captureCharFrame()).not.toMatch(/reply \d+reply/);
   expect(requests.at(-1)!.body).not.toContain("conversation_history");
 
-  // Stopped before it could read the message, the agent still gets it.
+  // Esc sends what waits without waiting for the current reply.
   isWaitDue = true;
   await type("WAIT-A-BIT again");
   await waitFor("Working");
   await Bun.sleep(1000);
   await type("remember MANGO");
   await waitFor("→ remember MANGO");
-  // Sent while it is still stopping, the next message must get its own reply.
   tui.mockInput.pressEscape();
   await type("and now?");
-  while (!/→ and now\?[^]*reply \d+/.test(await waitFor("→ and now?"))) await Bun.sleep(50);
+  await waitFor("Stopped");
+  await waitFor("and now?");
   await waitFor("Working", true);
   expect(requests.at(-1)!.body).toContain("MANGO");
   expect(requests.at(-1)!.body).toContain("and now?");
@@ -1363,7 +1495,7 @@ test("a conversation of another project opens only from the list of all projects
   expect(await waitFor("ctrl+a all projects")).not.toContain("ELSEWHERE");
   tui.mockInput.pressKey("a", { ctrl: true });
   const frame = await waitFor("resume in any project");
-  expect(frame).toMatch(/HERE question .*project · now[^]*GONE question .*gone-project[^]*ELSEWHERE question .*other-project/);
+  expect(frame).toMatch(/ELSEWHERE question .*other-project[^]*GONE question .*gone-project[^]*→ ⬢ HERE question .*project · now/);
   tui.mockInput.pressKey("a", { ctrl: true });
   await waitFor("ELSEWHERE", true);
   tui.mockInput.pressKey("a", { ctrl: true });
@@ -1374,7 +1506,9 @@ test("a conversation of another project opens only from the list of all projects
   tui.mockInput.pressEnter();
   expect(await waitFor("it belongs to another folder")).not.toContain("Go to its folder");
   tui.mockInput.pressEnter();
-  await waitFor(`Moved from ${join(root, "gone-project")} to ${cwd}`);
+  // The two absolute paths wrap on Windows.
+  const moved = await waitFor(`Moved from ${join(root, "gone-project")}`);
+  expect(moved.replace(/\s+/g, "")).toContain(`Moved from ${join(root, "gone-project")} to ${cwd}`.replace(/\s+/g, ""));
   await waitFor("Opening", true);
   await ask("what did I ask?");
   expect(requests.at(-1)!.body).toContain("GONE question");
@@ -1394,7 +1528,8 @@ test("a conversation of another project opens only from the list of all projects
   expect(requests.at(-1)!.body).toContain("ELSEWHERE question");
   await type("!pwd");
   await waitFor("Working", true);
-  expect(tui.captureCharFrame()).toMatch(/! pwd\s+│ ?.*other-project/);
+  // PowerShell prints a Path header before the actual working directory.
+  expect(tui.captureCharFrame()).toMatch(/! pwd\s+(?:│[^\n]*\n\s*)*│ .*other-project/);
 }, 60_000);
 
 test("a conversation moves to another folder with its agent", () => moves("claude"), 60_000);
@@ -1413,15 +1548,16 @@ async function moves(agent: string) {
 
   await type("/cd ../nowhere");
   await waitFor(`There is no folder ${join(root, "nowhere")}`);
-  await type("/cd ../new\\ home");
-  await waitFor(`Moved from ${cwd} to ${target}`);
+  await type(isWindows ? '/cd "../new home"' : "/cd ../new\\ home");
+  await waitFor(`Moved from ${cwd}`);
   await waitFor("Opening", true);
   await ask("where are you?");
   const { body, key } = requests.at(-1)!;
   expect(key).toBe(`key-${agent}`);
   expect(body).toContain("PAPAYA");
-  expect(body).toContain(`Moved from ${cwd} to ${target}`);
-  if (agent !== "opencode") expect(body).toMatch(new RegExp(agent === "claude" ? `Primary working directory: ${target}` : `<cwd>${target}</cwd>`));
+  const move = JSON.stringify(`Moved from ${cwd} to ${target}`).slice(1, -1);
+  expect(body).toContain(move);
+  if (agent !== "opencode") expect(body).toContain(JSON.stringify(agent === "claude" ? `Primary working directory: ${target}` : `<cwd>${target}</cwd>`).slice(1, -1));
   await type("!echo new > made-after.txt");
   await waitFor("Working", true);
   expect(existsSync(join(target, "made-after.txt"))).toBe(true);

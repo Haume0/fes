@@ -22,7 +22,7 @@ import { connectAgent, killTree, loginCommand, READ_ONLY_MODES, sharedMcpServers
 import { db, listLimits, listProfiles, saveLimits } from "./db.ts";
 import type { AgentSession, Conversation, Limits, Message, Profile, Turn } from "./db.ts";
 import { withHistory } from "./handoff.ts";
-import { imagesIn } from "./images.ts";
+import { imagesIn, imageSource, linkedImages, previewPath } from "./images.ts";
 import { nameOf, profileNamed, readSettings, saveSettings } from "./settings.ts";
 import { findSkill, mentionedSkills, readSkill, skillsOfOthers, withSkills } from "./skills.ts";
 import type { Skill } from "./skills.ts";
@@ -46,8 +46,9 @@ export type Part = {
   status?: "running" | "done" | "failed";
   changes?: FileChange[];
   output?: string;
+  images?: (string | Uint8Array)[];
   // What the database has of this part, which can still be growing.
-  saved?: { id: number; text: string };
+  saved?: { id: number; text: string; images?: Part["images"] };
 };
 // A question of /btw and its answer, which are only shown and never become part of the conversation.
 export type Aside = { author: string; question: string; answer: string; isAnswering: boolean; isError?: boolean };
@@ -69,12 +70,13 @@ export type ChatState = {
   opened: Profile;
   connection: "opening" | "open" | "failed";
   canSteer: boolean;
+  isPrompting: boolean;
   // The agent that got the last message with /ask.
   asked: string | undefined;
   turnStartedAt: number | undefined;
   parts: Part[];
   plan: PlanEntry[];
-  queue: string[];
+  queue: { text: string; delivery: "steer" | "next" | "now" }[];
   requests: AgentRequest[];
   options: SessionConfigOption[];
   commands: AvailableCommand[];
@@ -170,7 +172,7 @@ export class Chat {
   // By the id of the task.
   private delegated = new Map<string, { stop: () => void; ended: Promise<void> }>();
   private finished: { parts: Part[]; result: string; isStopped: boolean }[] = [];
-  // The turn that Claude Code started by itself, and what ends it.
+  // A turn started by the agent itself, and what ends it.
   private ownTurn: { id: string; reason: string } | undefined;
   private endOwnTurn: (() => void) | undefined;
   // It started while another turn was on screen, which has to count its changes.
@@ -180,17 +182,25 @@ export class Chat {
 
   constructor(readonly conversation: Conversation) {
     const profile = listProfiles().find(({ name }) => name === conversation.profile) ?? listProfiles()[0]!;
+    const previews = db.query<{ message_id: number; source: string | Uint8Array }, [number]>(
+      "SELECT message_id, source FROM message_images JOIN messages ON messages.id = message_id WHERE conversation_id = ? ORDER BY message_images.rowid",
+    ).all(conversation.id);
+    const byMessage = Map.groupBy(previews, (image) => image.message_id);
     this.state = {
       profile,
       opened: profile,
       connection: "opening",
       canSteer: false,
+      isPrompting: false,
       asked: undefined,
       turnStartedAt: undefined,
       parts: db
         .query<Message, [number]>("SELECT * FROM messages WHERE conversation_id = ? ORDER BY id")
         .all(conversation.id)
-        .map(({ id, author, kind, text }) => ({ author, kind, text, saved: { id, text } })),
+        .map(({ id, author, kind, text }) => {
+          const images = byMessage.get(id)?.map(({ source }) => source);
+          return { author, kind, text, images, saved: { id, text, images } };
+        }),
       plan: [],
       queue: [],
       requests: [],
@@ -304,14 +314,14 @@ export class Chat {
     await askBeforeEdits(this.connection!.agent, this.sessionId, profile, options);
   }
 
-  send(text: string) {
-    // What is already waiting comes first, and a stopped reply would not answer it. Agents only recognize a command at the start of a reply.
-    const isPlain = !text.startsWith("!") && !/^\/\S+(\s|$)/.test(text);
-    if (this.promptId && !this.stopped && this.state.canSteer && isPlain && this.state.queue.length === 0 && readSettings().followUp === "steer") {
-      this.steering = this.steering.then(() => this.steer(text));
-      return;
-    }
-    this.set({ queue: [...this.state.queue, text] });
+  canSendNow(text: string) {
+    // Commands only work at the start of a turn. Snapshots and /ask also show "Working" without an active prompt.
+    return this.state.isPrompting && this.state.canSteer && !this.stopped && !text.startsWith("!") && !/^\/\S+(\s|$)/.test(text);
+  }
+
+  send(text: string, queueOnly = false) {
+    const steer = !queueOnly && this.canSendNow(text) && readSettings().followUp === "steer";
+    this.set({ queue: [...this.state.queue, { text, delivery: steer ? "steer" : "next" }] });
     if (this.state.connection === "failed" && !isForAnother(text)) this.start(this.state.profile);
     else this.sendQueued();
   }
@@ -325,18 +335,19 @@ export class Chat {
     }
     // What was delegated comes first, because the user may be talking about it.
     if (this.finished.length > 0 && opened.name === profile.name && connection !== "opening") return this.takeReports();
-    if (!queue[0]) return;
-    if (isForAnother(queue[0])) {
+    const first = queue[0];
+    if (!first) return;
+    if (isForAnother(first.text)) {
       this.set({ queue: queue.slice(1) });
-      this.turn = (queue[0].startsWith("!") ? this.runShell(queue[0].slice(1).trim()) : this.askAnother(queue[0])).then(() => this.sendQueued());
+      this.turn = (first.text.startsWith("!") ? this.runShell(first.text.slice(1).trim()) : this.askAnother(first.text)).then(() => this.sendQueued());
       return;
     }
     if (opened.name !== profile.name || connection !== "open") return;
 
-    const nextOther = queue.findIndex(isForAnother);
-    const count = nextOther === -1 ? queue.length : nextOther;
+    const nextOther = queue.findIndex(({ text }) => isForAnother(text));
+    const count = first.delivery === "now" ? 1 : nextOther === -1 ? queue.length : nextOther;
     this.set({ queue: queue.slice(count) });
-    const messages = queue.slice(0, count);
+    const messages = queue.slice(0, count).map(({ text }) => text);
     this.mayDelegate = messages.some((text) => DELEGATE.test(text));
     const { cwd } = this.conversation;
     this.skillsOfTask = messages.filter((text) => DELEGATE.test(text)).flatMap((text) => mentionedSkills(cwd, text));
@@ -351,7 +362,7 @@ export class Chat {
   // Gives the agent a message in the middle of its reply. It takes it in after what it is doing now.
   private async steer(text: string) {
     const images = imagesIn(text);
-    const response = await this.connection?.agent
+    const response = this.canSendNow(text) && await this.connection?.agent
       .request<{ outcome: string }>("_session/steering", {
         sessionId: this.sessionId,
         prompt: [{ type: "text", text: withSkills(text, mentionedSkills(this.conversation.cwd, text)) }, ...images],
@@ -359,8 +370,9 @@ export class Chat {
         _meta: { steering: { idleBehavior: "promptRequired" } },
       })
       .catch(() => undefined);
-    if (response?.outcome !== "injected") {
-      this.set({ queue: [...this.state.queue, text] });
+    if (!response || response.outcome !== "injected") {
+      // The turn can finish while the adapter is accepting the message.
+      this.set({ queue: [{ text, delivery: "next" }, ...this.state.queue] });
       return this.sendQueued();
     }
 
@@ -501,8 +513,8 @@ export class Chat {
     try {
       connection = await connectAgent(profile, {
         onUpdate: (update) => {
-          if (update.sessionUpdate === "agent_message_chunk") parts = withText(parts, update, name);
-          else if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") parts = withTool(parts, update, name);
+          if (update.sessionUpdate === "agent_message_chunk") parts = withReply(parts, update, name, cwd);
+          else if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") parts = withTool(parts, update, name, cwd);
           else return;
           const activity = parts.findLast(({ kind }) => kind === "tool")?.text;
           this.set({ tasks: this.state.tasks.map((other) => (other.id === id ? { ...other, activity } : other)) });
@@ -619,7 +631,7 @@ export class Chat {
     }
   }
 
-  // Claude Code goes on by itself when something is done that it left in the background.
+  // Claude Code can resume after background work, Codex after a late answer to a question.
   private async runOwnTurn(reason: string) {
     const { opened } = this.state;
     const ended = new Promise<void>((resolve) => (this.endOwnTurn = resolve));
@@ -628,12 +640,18 @@ export class Chat {
     this.cursor = undefined;
     this.mayDelegate = false;
     const text = reason || `${nameOf(opened.name)} goes on by itself`;
-    this.set({ plan: [], asked: undefined, turnStartedAt: Date.now(), parts: [...this.state.parts, { author: "fes", kind: "background", text }] });
+    // Codex is already running while we take the snapshot, so follow-ups can be queued immediately.
+    this.set({ plan: [], asked: undefined, turnStartedAt: Date.now(), isPrompting: opened.agent === "codex", parts: [...this.state.parts, { author: "fes", kind: "background", text }] });
     const messageId = this.save();
     const saving = this.keepSaving();
     const before = await this.takeTurnSnapshot();
     db.query("INSERT INTO turns (message_id, agent, before) VALUES (?, ?, ?)").run(messageId, opened.agent, before ?? null);
+    if (opened.agent === "codex") this.promptId = messageId;
     await ended;
+    if (opened.agent === "codex") {
+      this.set({ isPrompting: false });
+      await this.steering;
+    }
     this.endOwnTurn = undefined;
     this.ownTurn = undefined;
     if (this.stopped) this.notice("Stopped");
@@ -642,7 +660,8 @@ export class Chat {
     this.set({ turnStartedAt: undefined, parts: this.state.parts.map((part) => (part.status === "running" ? { ...part, status: "failed" } : part)) });
     const lastId = Math.max(messageId, this.save());
     const cursor = (this.agentIsUpToDate && this.cursor) || null;
-    db.query("UPDATE turns SET after = ?, session_id = ?, cursor = ?, seen_message_id = ? WHERE message_id = ?").run(after ?? null, this.sessionId, cursor, lastId, messageId);
+    db.query("UPDATE turns SET after = ?, session_id = ?, cursor = ?, seen_message_id = ? WHERE message_id = ?").run(after ?? null, this.sessionId, cursor, lastId, this.promptId ?? messageId);
+    this.promptId = undefined;
   }
 
   // Opens another session, next to the one of the conversation, that can read the project but not change it.
@@ -862,19 +881,39 @@ export class Chat {
     const images = imagesIn(message);
     if (images.length > 0 && !this.connection!.capabilities?.promptCapabilities?.image) this.notice(`${nameOf(profile.name)} cannot see images.`);
 
-    const { stopReason } = await this.connection!.agent.request(methods.agent.session.prompt, {
+    const reply = this.connection!.agent.request(methods.agent.session.prompt, {
       sessionId: this.sessionId,
       prompt: [{ type: "text", text: message }, ...images],
     });
+    this.set({ isPrompting: true });
+    const { stopReason } = await reply.finally(() => this.set({ isPrompting: false }));
     this.agentIsUpToDate = handsOver || unseen.length === 0;
     if (stopReason === "max_tokens" || stopReason === "max_turn_requests") this.notice("The agent reached its limit for one reply.");
     if (stopReason === "refusal") this.notice("The agent declined to continue.");
   }
 
-  takeLastQueued() {
+  sendNow(index: number) {
     const { queue } = this.state;
-    this.set({ queue: queue.slice(0, -1) });
-    return queue.at(-1)!;
+    const entry = queue[index];
+    if (!entry || !this.canSendNow(entry.text)) return;
+    // Steering alone cannot interrupt a long-running tool. Wait for cancellation before starting a new prompt.
+    this.set({ queue: [{ text: entry.text, delivery: "now" }, ...queue.toSpliced(index, 1)] });
+    this.stop();
+  }
+
+  removeQueued(index: number) {
+    const { queue } = this.state;
+    this.set({ queue: queue.toSpliced(index, 1) });
+  }
+
+  recallQueued(draft: string) {
+    const { queue } = this.state;
+    // A shell command must never absorb the draft or another message as shell input.
+    const recall = ({ text }: { text: string }) => !text.startsWith("!") || (!draft && queue.length === 1);
+    const messages = queue.filter(recall);
+    if (!messages.length) return;
+    this.set({ queue: queue.filter((entry) => !recall(entry)) });
+    return [...messages.map(({ text }) => text), draft].filter(Boolean).join("\n");
   }
 
   stop() {
@@ -1075,11 +1114,34 @@ export class Chat {
 
   private receive(update: SessionUpdate, author = this.state.opened.name) {
     switch (update.sessionUpdate) {
+      case "session_info_update": {
+        // A late form answer can start a Codex turn outside session/prompt. ACP v1 only reports it in threadStatus.
+        if (this.state.opened.agent !== "codex" || this.state.connection !== "open" || this.isClosing) return;
+        const status = (update._meta?.codex as { threadStatus?: { type?: string } } | undefined)?.threadStatus?.type;
+        if (status === "active" && this.state.turnStartedAt === undefined) {
+          this.ownTurn = { id: this.sessionId, reason: "" };
+          this.sendQueued();
+        } else if (status && status !== "active" && this.ownTurn?.id === this.sessionId) {
+          this.endOwnTurn?.();
+        }
+        return;
+      }
       case "agent_message_chunk":
-        return this.set({ parts: withText(this.state.parts, update, author, this.savedParts) });
+        return this.set({ parts: withReply(this.state.parts, update, author, this.conversation.cwd, this.savedParts) });
       case "tool_call":
-      case "tool_call_update":
-        return this.set({ parts: withTool(this.state.parts, update, author) });
+      case "tool_call_update": {
+        const parts = withTool(this.state.parts, update, author, this.conversation.cwd);
+        this.set({ parts });
+        // ACP cannot retract an accepted prompt. Keep it editable until the last parallel tool finishes.
+        if (update.status !== "completed" && update.status !== "failed") return;
+        const { queue } = this.state;
+        const pending = queue.filter(({ delivery }) => delivery === "steer");
+        if (!pending.length || !this.promptId || !this.state.isPrompting || this.stopped || parts.some((part) => part.status === "running")) return;
+        this.set({ queue: queue.filter(({ delivery }) => delivery !== "steer") });
+        const text = pending.map((entry) => entry.text).join("\n\n");
+        this.steering = this.steering.then(() => this.steer(text));
+        return;
+      }
       case "plan":
         return this.set({ plan: update.entries });
       case "config_option_update":
@@ -1127,7 +1189,7 @@ export class Chat {
     if ((error as { code?: number }).code === QUOTA_EXCEEDED && listProfiles().length > 1) {
       const answer = (next: Profile | undefined) => {
         if (!next) return;
-        this.set({ queue: [`${nameOf(profile.name)} reached its usage limit. Continue my last request from where it stopped.`, ...this.state.queue] });
+        this.set({ queue: [{ text: `${nameOf(profile.name)} reached its usage limit. Continue my last request from where it stopped.`, delivery: "next" }, ...this.state.queue] });
         this.use(next);
       };
       this.ask({ id: ++this.lastRequestId, kind: "limit", profile, resetsAt: (error as { data?: { resetsAt?: string } }).data?.resetsAt, answer });
@@ -1166,6 +1228,11 @@ export class Chat {
           part.saved.text = text;
         }
         lastId = part.saved.id;
+        if (part.images !== part.saved.images) {
+          db.query("DELETE FROM message_images WHERE message_id = ?").run(lastId);
+          for (const source of part.images ?? []) db.query("INSERT INTO message_images VALUES (?, ?)").run(lastId, source);
+          part.saved.images = part.images;
+        }
       }
     })();
     return lastId;
@@ -1186,8 +1253,11 @@ export class Chat {
 }
 
 // Adds the next piece of a reply. A saved part is a finished reply; output that arrives after the turn starts a new one.
-function withText(parts: Part[], { content, messageId }: ContentChunk, author: string, savedParts = 0): Part[] {
-  if (content.type !== "text") return parts;
+function withReply(parts: Part[], { content, messageId }: ContentChunk, author: string, cwd: string, savedParts = 0): Part[] {
+  if (content.type !== "text") {
+    const source = imageSource(content, cwd);
+    return source ? [...parts, { author, kind: "text", text: "", images: [source] }] : parts;
+  }
   // A notice of Fes can appear in the middle of a reply and must not split it. The same goes for a message of
   // the user that steers the agent, which first finishes its sentence.
   const before = parts.findLastIndex(({ author, kind }) => kind !== "notice" && author !== "user");
@@ -1199,7 +1269,7 @@ function withText(parts: Part[], { content, messageId }: ContentChunk, author: s
   return content.text.trim() ? [...parts, { author, kind: "text", text: content.text, messageId: messageId ?? undefined }] : parts;
 }
 
-function withTool(parts: Part[], update: ToolCall | ToolCallUpdate, author: string): Part[] {
+function withTool(parts: Part[], update: ToolCall | ToolCallUpdate, author: string, cwd: string): Part[] {
   const known = parts.findLast((part) => part.toolCallId === update.toolCallId);
   // An update carries only what changed since the last one.
   const part: Part = {
@@ -1211,8 +1281,23 @@ function withTool(parts: Part[], update: ToolCall | ToolCallUpdate, author: stri
       update.status === "completed" ? "done" : update.status === "failed" ? "failed" : update.status ? "running" : (known?.status ?? "running"),
     changes: known?.changes,
     output: known?.output,
+    images: known?.images,
     saved: known?.saved,
   };
+  // Codex reports view_image through locations and a generated file without bytes through savedPath.
+  const images = new Set<string | Uint8Array>();
+  for (const item of update.content ?? []) {
+    if (item.type !== "content") continue;
+    const source = imageSource(item.content, cwd);
+    if (source) images.add(source);
+  }
+  if (!images.size) {
+    const output = update.rawOutput as { savedPath?: unknown; path?: unknown } | null;
+    for (const path of [output?.savedPath, output?.path, ...(update.locations ?? []).map(({ path }) => path)]) {
+      const source = previewPath(path, cwd);
+      if (source) images.add(source);
+    }
+  }
   if (update.content) {
     const changes = update.content.flatMap((item) =>
       item.type === "diff" ? [{ path: item.path, oldText: item.oldText ?? "", newText: item.newText }] : [],
@@ -1222,7 +1307,16 @@ function withTool(parts: Part[], update: ToolCall | ToolCallUpdate, author: stri
       .join("\n");
     if (changes.length > 0) part.changes = changes;
     if (output) part.output = output;
+    if (!images.size && output) {
+      for (const path of linkedImages(output, cwd)) images.add(path);
+      if (/screenshot/i.test(part.text)) {
+        const path = previewPath(output.trim().replace(/^.*?saved to:?\s+/i, ""), cwd);
+        if (path) images.add(path);
+      }
+    }
   }
+  if (images.size) part.images = [...images];
+  if (part.status === "failed") part.images = undefined;
   return known ? parts.map((other) => (other === known ? part : other)) : [...parts, part];
 }
 

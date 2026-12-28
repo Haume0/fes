@@ -42,13 +42,14 @@ const SHORTCUTS = [
   ["@", "file paths"],
   ["!", "run a shell command"],
   ["ctrl+v", "paste an image"],
-  ["↑", "earlier messages"],
+  ["↑", "take back queued messages or recall history"],
   ["↓", "review the changes"],
   ["tab twice", "choose, add, rename or delete an agent or account"],
   ["shift+tab", "change the mode"],
   ["ctrl+o", "show diffs and output"],
   ["shift+enter, ctrl+j", "new line"],
-  ["esc", "stop the reply"],
+  ["ctrl+enter", "queue a follow-up until the reply ends"],
+  ["esc", "stop the reply and send pending messages"],
   ["esc twice", "go back to an earlier message"],
   ["ctrl+c twice", "leave"],
 ];
@@ -70,7 +71,7 @@ export function Prompt({
   state: ChatState;
   input: RefObject<TextareaRenderable | null>;
   isActive: boolean;
-  onSubmit: (text: string) => void;
+  onSubmit: (text: string, queueOnly?: boolean) => void;
   onReview: () => void;
   onEscape: (isTwice: boolean) => void;
   onSwitch: () => void;
@@ -174,12 +175,12 @@ export function Prompt({
     input.current!.cursorOffset = Bun.stringWidth(text) + text.split("\n").length - 1;
   }
 
-  function submit(text: string) {
+  function submit(text: string, queueOnly = false) {
     if (!text.trim()) return;
     recalled.current = undefined;
     setInput("");
     if (text.trim() === "/help") return setShowHelp(true);
-    onSubmit(text.trim());
+    onSubmit(text.trim(), queueOnly);
   }
 
   // The images are part of the text, so they are sent where the user put them.
@@ -251,6 +252,10 @@ export function Prompt({
     }
     if (menu.length > 0) return;
 
+    if (key.name === "return" && key.ctrl && !key.shift && !key.meta) {
+      key.preventDefault();
+      return submit(draft, true);
+    }
     if (key.name === "tab" && !key.shift) {
       key.preventDefault();
       return onSwitch();
@@ -258,7 +263,13 @@ export function Prompt({
     const { row } = input.current!.logicalCursor;
     if (key.name === "up" && row === 0 && input.current!.visualCursor.visualRow === 0) {
       key.preventDefault();
-      if (state.queue.length > 0 && !draft) return setInput(chat.takeLastQueued());
+      if (state.queue.length) {
+        const pending = chat.recallQueued(draft);
+        if (pending) {
+          recalled.current = undefined;
+          return recall(pending);
+        }
+      }
       const history = recalled.current ?? { prompts: listPrompts(cwd), index: -1, draft };
       if (history.index + 1 === history.prompts.length) return;
       history.index++;

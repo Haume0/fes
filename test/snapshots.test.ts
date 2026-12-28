@@ -7,7 +7,7 @@ import { join } from "node:path";
 
 const home = realpathSync(mkdtempSync(join(tmpdir(), "fes-snapshots-")));
 const root = join(home, "project");
-process.env.FES_HOME ??= join(home, "fes");
+process.env.FES_HOME = join(home, "fes");
 const git = new $.Shell().cwd(root);
 const write = (path: string, content: string | Uint8Array) => writeFileSync(join(root, path), content);
 const read = (path: string) => readFileSync(join(root, path), "utf8");
@@ -28,7 +28,14 @@ beforeAll(async () => {
   await git`git config diff.noprefix true && git config color.ui always && git config core.autocrlf true && git config core.safecrlf true && git config apply.whitespace error-all`.quiet();
   write(".gitignore", "ignored.txt\n");
 });
-afterAll(() => rmSync(home, { recursive: true, force: true }));
+afterAll(async () => {
+  // Windows keeps the test directory locked until SQLite releases the database.
+  const { db } = await import("../src/db.ts");
+  db.close();
+  // Bun shares modules across test files. The next suite must load its own fake account paths and database.
+  for (const file of ["agents", "settings", "db", "snapshots"]) delete require.cache[require.resolve(`../src/${file}.ts`)];
+  rmSync(home, { recursive: true, force: true });
+});
 
 test("takes back the turns of the agent and nothing of the user", async () => {
   for (const name of ["one.txt", "two.txt", "three.txt", "gone.txt", "[odd] şapka.txt"]) write(name, lines({}, "\r\n"));
@@ -90,4 +97,4 @@ test("takes back the turns of the agent and nothing of the user", async () => {
   rmSync(join(root, "other"), { recursive: true });
   expect(await git`git status --porcelain -z`.quiet().text()).toBe(status);
   expect((await git`git fsck --unreachable`.quiet().text()).trim()).toBe("");
-});
+}, 60_000);

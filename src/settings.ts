@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { FES_HOME } from "./agents.ts";
 
 export type Settings = {
-  // What a message does that is sent while an agent works: steer reaches the agent right away, queue waits for the reply.
+  // Steer sends after running tools finish. Queue waits for the end of the reply.
   followUp: "steer" | "queue";
   notifications: boolean;
   // The name of the profile Fes starts with. Without one it is the last used.

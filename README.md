@@ -127,6 +127,12 @@ Your agents can use each other's skills, also those that Claude Code syncs from 
 - A skill that needs a tool only its own agent has may not work completely in another one.
 - What you always allow is in `~/.fes/settings.json`, under `allowedSkills`.
 
+## Image previews
+
+When an agent reads an image, takes a screenshot or generates an image, Fes shows a preview below the tool or reply if the agent shares the image or a local image path. Click the preview or **Expand** to fill the terminal. Click again or press `esc` to return to your draft.
+
+Fes uses Kitty graphics or SIXEL when the terminal supports it, and colored blocks otherwise. It does not download remote images. On resume, a local file shows its current contents. Images sent as bytes stay in the local conversation and are not forwarded when you switch agents.
+
 ## Reviewing changes
 
 Press `↓` to go through everything that is not committed, file by file, with the agent that changed it.
@@ -182,7 +188,8 @@ An extra account has its own login and shares the rest with the installed agent:
 
 | Key or command | What it does |
 |---|---|
-| `↑` | earlier messages in this folder, or the last queued one to edit it |
+| `↑` | take pending messages back into the input, or recall earlier messages in this folder |
+| `ctrl+enter` | queue this message until the reply ends, even when **Preferred follow-up** is set to `steer` |
 | `ctrl+v` | paste an image; dragging an image file into the terminal works too |
 | `ctrl+o` | show diffs and command output in the conversation |
 | `shift+enter`, `alt+enter` or `ctrl+j` | new line |
@@ -190,7 +197,7 @@ An extra account has its own login and shares the rest with the installed agent:
 | `/ask codex is this right?` | ask another agent without switching to it |
 | `/btw what does this do?` | ask a quick question that stays out of the conversation |
 | `/use codex` | go straight to an agent or account |
-| `/resume`, `/clear` | open an earlier conversation in this folder, start a new one; in the list, `ctrl+a` shows all projects (Fes asks before it changes the folder) and `ctrl+d` twice deletes one |
+| `/resume`, `/clear` | open an earlier conversation or start a new one. The newest conversation is at the bottom. Press `↑` for older ones, `ctrl+a` for all projects or `ctrl+d` twice to delete one |
 | `/delegate codex fix the build` | hand a task to another agent, which works in the background |
 | `/tasks` | see or stop what runs in the background |
 | `/skill` | choose a skill of any agent for your message, where it becomes `claude@low-poly` |
@@ -204,7 +211,13 @@ An extra account has its own login and shares the rest with the installed agent:
 
 </details>
 
-You can keep typing while the agent works. Claude Code, Codex and OpenCode get your message right away and read it after the step they are on. Antigravity cannot do that, so there it waits until the reply is done, as `!` and most `/` commands always do. To let every message wait, set **Preferred follow-up** to `queue` in `/config`.
+You can keep typing while the agent works. With **Preferred follow-up** set to `steer`, your message waits above the input until the agent finishes its running tools. Fes then sends it to Claude Code, Codex or OpenCode. If there is no tool call, the message goes out when the reply ends. Antigravity, shell commands and most slash commands wait for the end of the reply.
+
+To wait for the end of every reply, choose `queue` in `/config`. For just one message, use `ctrl+enter` if your terminal distinguishes it from `enter`.
+
+- Press `↑` on the first line to bring pending messages back above your draft. Shell commands stay in the queue unless there is only one and the input is empty.
+- Press `esc` to stop the current reply and send what is waiting. Your draft stays in the input.
+- Click **Send now** below a message to stop the reply and send that message first. Click **×** to remove a message.
 
 When you are in another window, Fes sends a notification as soon as the agent is done or waits for your answer. In a terminal without notifications it rings the bell. You can turn this off in `/config`.
 

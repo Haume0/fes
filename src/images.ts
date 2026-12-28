@@ -1,8 +1,43 @@
 import type { ContentBlock } from "@agentclientprotocol/sdk/unstable";
 import { existsSync } from "node:fs";
-import { isAbsolute } from "node:path";
+import { isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { db } from "./db.ts";
+
+// Agent output must never make a preview fetch a URL or connect to a Windows share.
+export function previewPath(value: unknown, cwd: string) {
+  if (typeof value !== "string") return;
+  let path = value;
+  try {
+    if (/^file:/i.test(path)) path = fileURLToPath(path);
+    else if (path.includes("%")) path = decodeURIComponent(path);
+  } catch {
+    return;
+  }
+  if (/^[\\/]{2}|[\0\r\n]/.test(path) || path.replace(/^[a-z]:[\\/]/i, "").includes(":")) return;
+  if (/\.(png|jpe?g|gif|webp)$/i.test(path)) return resolve(cwd, path);
+}
+
+// Agents also send ordinary Markdown links, sometimes with unescaped spaces in Windows paths.
+export function linkedImages(text: string, cwd: string) {
+  const paths = new Set<string>();
+  for (const match of text.matchAll(/\]\(<?([^\n\]]+?\.(?:png|jpe?g|gif|webp))>?\)/gi)) {
+    const path = previewPath(match[1], cwd);
+    if (path) paths.add(path);
+  }
+  return paths;
+}
+
+export function imageSource(content: ContentBlock, cwd: string) {
+  if (content.type === "image" && content.data) return Buffer.from(content.data, "base64");
+  if (content.type === "resource_link") {
+    const data = content.uri.match(/^data:image\/[\w.+-]+;base64,(.+)$/i);
+    return data ? Buffer.from(data[1]!, "base64") : previewPath(content.uri, cwd);
+  }
+  if (content.type === "resource" && "blob" in content.resource && content.resource.mimeType?.startsWith("image/")) {
+    return Buffer.from(content.resource.blob, "base64");
+  }
+}
 
 // More than this per side is refused by some model APIs when a conversation has many images.
 const MAX_SIDE = 2000;

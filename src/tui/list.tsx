@@ -9,6 +9,7 @@ export function List({
   items,
   maxRows = 10,
   isNumbered,
+  startAtEnd,
   onPick,
   onToggle,
   onComplete,
@@ -16,12 +17,13 @@ export function List({
   items: ListItem[];
   maxRows?: number;
   isNumbered?: boolean;
+  startAtEnd?: boolean;
   onPick: (index: number) => void;
   onToggle?: (index: number) => void;
   onComplete?: (index: number) => void;
 }) {
   const { color } = useTheme();
-  const [selected, setSelected] = useState(() => Math.max(0, items.findIndex((item) => item.isCurrent)));
+  const [selected, setSelected] = useState(() => Math.max(0, startAtEnd ? items.length - 1 : items.findIndex((item) => item.isCurrent)));
   // Typing in a filter shortens the list under the selection.
   const index = Math.min(selected, Math.max(0, items.length - 1));
   useEffect(() => setSelected(index), [index]);
