@@ -121,6 +121,7 @@ Your agents can use each other's skills, also those that Claude Code syncs from 
 
 - Name them in a message yourself, as many as you want: `use claude@low-poly and codex@imagegen for a chest`. The agent gets them right away, without a question. This also works while it is working, and with `/delegate`, `/ask` and `/btw`.
 - `/` and a part of the name finds a skill anywhere in a message, and `claude@` lists the ones of Claude Code. `/skill` lists all of them.
+- Outside Fes, `fes skill` lists them and `fes skill claude@low-poly` prints one. Tell any agent that can run commands to use it, or write it in the `AGENTS.md` of your project: "When a skill is missing, find it with `fes skill` and read it with `fes skill <name>`." Fes asks nothing there.
 - An agent that was handed a task with `/delegate` can ask for skills too.
 - Nothing is copied. Fes reads the skill where it is, so a change to it counts at once.
 - A skill that needs a tool only its own agent has may not work completely in another one.

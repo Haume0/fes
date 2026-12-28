@@ -2,10 +2,9 @@
 import packageJson from "../package.json";
 import { AGENTS, customPaths, findProgram, installCommand, installAdapter, setPath, startLogin } from "./agents.ts";
 import type { Account } from "./agents.ts";
-import { addProfile, createConversation, db, listProfiles, listRecentConversations } from "./db.ts";
 import type { Conversation } from "./db.ts";
-import { deleteOldSnapshots } from "./snapshots.ts";
 import { nameOf, readSettings, setRemoved } from "./settings.ts";
+import { findSkill, listSkills, readSkill } from "./skills.ts";
 import { update } from "./update.ts";
 
 const USAGE = `fes                       start a conversation in this folder
@@ -14,6 +13,8 @@ fes profile add <name>    log in to an extra account, e.g. claude-2 or codex-2
 fes profile list          list installed agents and extra accounts
 fes path                  show where each agent is
 fes path <agent> <path>   use an agent that Fes does not find by itself, e.g. fes path codex ~/tools/codex
+fes skill                 list the skills of all agents
+fes skill <name>          print a skill for any agent to read, e.g. fes skill claude@low-poly
 fes update                install the latest version
 fes --version             show the version`;
 
@@ -49,6 +50,25 @@ if (args[0] === "path") {
   for (const name of Object.keys(AGENTS) as (keyof typeof AGENTS)[]) console.log(`${name.padEnd(12)} ${findProgram(name) ?? "not found"}${customPaths()[name] ? " (set by you)" : ""}`);
   process.exit(0);
 }
+
+// For an agent that runs without Fes: it is told to run this, and reads what it prints.
+if (args[0] === "skill") {
+  const cwd = process.cwd();
+  const names = args.slice(1);
+  const missing = names.find((name) => !findSkill(cwd, name));
+  if (missing) {
+    console.error(`There is no skill ${missing}. "fes skill" lists them.`);
+    process.exit(1);
+  }
+  // Cut to one line each in a terminal. An agent reads a pipe, which has no width, and gets the whole description.
+  const list = listSkills(cwd).map(({ mention, description }) => `${mention}  ${description.replaceAll("\n", " ")}`.slice(0, process.stdout.columns));
+  await Bun.write(Bun.stdout, `${names.length > 0 ? names.map((name) => readSkill(findSkill(cwd, name)!)).join("\n\n") : list.join("\n") || "No agent on this computer has a skill."}\n`);
+  process.exit(0);
+}
+
+// Only now, because it writes to the home folder, where the sandbox of an agent that runs "fes skill" lets nobody write.
+const { addProfile, createConversation, db, listProfiles, listRecentConversations } = await import("./db.ts");
+const { deleteOldSnapshots } = await import("./snapshots.ts");
 
 const isAddingProfile = args[0] === "profile" && args[1] === "add";
 if (!isAddingProfile && !["", "--continue", "profile list"].includes(command)) {
