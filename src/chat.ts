@@ -17,7 +17,7 @@ import type {
   SystemPrompt,
   UsageUpdate,
 } from "@agentclientprotocol/sdk/unstable";
-import type { BackgroundTask } from "./agents.ts";
+import type { BackgroundTask, ClaudeMessage } from "./agents.ts";
 import { connectAgent, killTree, loginCommand, READ_ONLY_MODES, sharedMcpServers } from "./agents.ts";
 import { db, listLimits, listProfiles, saveLimits } from "./db.ts";
 import type { AgentSession, Conversation, Limits, Message, Profile, Turn } from "./db.ts";
@@ -43,6 +43,7 @@ export type Part = {
   toolCallId?: string;
   messageId?: string;
   isSteer?: boolean;
+  isCommand?: boolean;
   status?: "running" | "done" | "failed";
   changes?: FileChange[];
   output?: string;
@@ -71,9 +72,13 @@ export type ChatState = {
   connection: "opening" | "open" | "failed";
   canSteer: boolean;
   isPrompting: boolean;
+  // The agent thinks since its last text or tool. What it thinks is not shown.
+  isThinking: boolean;
   // The agent that got the last message with /ask.
   asked: string | undefined;
   turnStartedAt: number | undefined;
+  // What Claude or Codex wrote in this turn, with its thoughts. The other agents do not report it.
+  outputTokens: number;
   parts: Part[];
   plan: PlanEntry[];
   queue: { text: string; delivery: "steer" | "next" | "now" }[];
@@ -199,8 +204,10 @@ export class Chat {
       connection: "opening",
       canSteer: false,
       isPrompting: false,
+      isThinking: false,
       asked: undefined,
       turnStartedAt: undefined,
+      outputTokens: 0,
       parts: db
         .query<Message, [number]>("SELECT * FROM messages WHERE conversation_id = ? ORDER BY id")
         .all(conversation.id)
@@ -228,8 +235,11 @@ export class Chat {
   };
   getState = () => this.state;
 
+  private tokensBefore = 0;
+
   private set(change: Partial<ChatState>) {
-    this.state = { ...this.state, ...change };
+    // Every turn counts from zero, also one that is not a message, such as a "!" command.
+    this.state = { ...this.state, ...("turnStartedAt" in change && { outputTokens: 0 }), ...change };
     for (const listener of this.listeners) listener();
   }
 
@@ -293,6 +303,7 @@ export class Chat {
       },
       onQuestion: (request) => new Promise((answer) => this.ask({ id: ++this.lastRequestId, kind: "question", request, answer })),
       onBackgroundTask: (task) => this.receiveTask(task),
+      onClaudeMessage: (message) => this.countTokens(message),
     });
     this.connection = connection;
     this.ownTurn = undefined;
@@ -307,7 +318,7 @@ export class Chat {
     const setup: NewSessionRequest = {
       cwd: this.conversation.cwd,
       mcpServers: [...(await sharedMcpServers(profile, this.conversation.cwd)), this.tools.mcpServer],
-      _meta: { claudeCode: { options: { promptSuggestions: false } } },
+      _meta: { claudeCode: { options: { promptSuggestions: false }, emitRawSDKMessages: [{ type: "system", subtype: "thinking_tokens" }, { type: "stream_event" }] } },
       systemPrompt: connection.capabilities?.sessionCapabilities?.systemPrompt ? RUNNING_IN_FES : undefined,
     };
     const stored = this.storedSession(profile);
@@ -437,7 +448,7 @@ export class Chat {
     let reader: Awaited<ReturnType<Chat["openReader"]>> | undefined;
     try {
       reader = await this.openReader(profile, (update) => {
-        if (["agent_message_chunk", "tool_call", "tool_call_update"].includes(update.sessionUpdate)) this.receive(update, profile.name);
+        if (["agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update"].includes(update.sessionUpdate)) this.receive(update, profile.name);
       });
       if (!this.stopped) {
         this.asking = reader;
@@ -1174,6 +1185,15 @@ export class Chat {
     this.set({ limits: { ...this.state.limits, [profile.name]: limits } });
   }
 
+  private countTokens(message: ClaudeMessage) {
+    if (message.type === "system") return this.set({ outputTokens: this.state.outputTokens + message.estimated_tokens_delta });
+    // A subagent has its own messages, which would mix with this one.
+    if (message.parent_tool_use_id) return;
+    if (message.event.type === "message_start") this.tokensBefore = this.state.outputTokens;
+    // The real count of the message, in place of the estimate while it was thinking.
+    else if (message.event.type === "message_delta" && message.event.usage) this.set({ outputTokens: this.tokensBefore + message.event.usage.output_tokens });
+  }
+
   private receive(update: SessionUpdate, author = this.state.opened.name) {
     switch (update.sessionUpdate) {
       case "session_info_update": {
@@ -1188,14 +1208,18 @@ export class Chat {
         }
         return;
       }
+      case "agent_thought_chunk":
+        // Thoughts arrive word by word, and only the first one changes what is shown.
+        if (!this.state.isThinking) this.set({ isThinking: true });
+        return;
       case "agent_message_chunk":
         // Keep draining a cancelled command until ACP acknowledges it, even after Esc.
         if (this.commandReply) return this.commandReply(update);
-        return this.set({ parts: withReply(this.state.parts, update, author, this.conversation.cwd, this.savedParts) });
+        return this.set({ isThinking: false, parts: withReply(this.state.parts, update, author, this.conversation.cwd, this.savedParts) });
       case "tool_call":
       case "tool_call_update": {
         const parts = withTool(this.state.parts, update, author, this.conversation.cwd);
-        this.set({ parts });
+        this.set({ isThinking: false, parts });
         // ACP cannot retract an accepted prompt. Keep it editable until the last parallel tool finishes.
         if (update.status !== "completed" && update.status !== "failed") return;
         const { queue } = this.state;
@@ -1214,6 +1238,9 @@ export class Chat {
         return this.set({ commands: update.availableCommands });
       case "usage_update":
         return this.set({ usage: update });
+      case "token_usage":
+        // One for every call of the model, and its thoughts are part of the output.
+        return this.set({ outputTokens: this.state.outputTokens + (update.usage.outputTokens ?? 0) });
       case "cursor_update":
         // The adapters also announce the point before a message; cutting there would drop the reply to it.
         if (update.cursorId.startsWith("after:")) this.cursor = update.cursorId;
@@ -1343,6 +1370,7 @@ function withTool(parts: Part[], update: ToolCall | ToolCallUpdate, author: stri
     text: update.title ?? known?.text ?? "Tool",
     status:
       update.status === "completed" ? "done" : update.status === "failed" ? "failed" : update.status ? "running" : (known?.status ?? "running"),
+    isCommand: update.kind ? update.kind === "execute" : known?.isCommand,
     changes: known?.changes,
     output: known?.output,
     images: known?.images,

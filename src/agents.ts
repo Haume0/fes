@@ -245,6 +245,11 @@ function readOnlyOpenCode() {
 // What Claude Code runs in the background, such as a server, and "turn" for when it goes on by itself because of that.
 export type BackgroundTask = { sessionUpdate: string; asyncTaskId: string; name?: string; description?: string; taskType?: string; state?: string };
 
+// The messages of Claude Code that count what it writes. ACP only has the size of the whole context.
+export type ClaudeMessage =
+  | { type: "system"; subtype: "thinking_tokens"; estimated_tokens_delta: number }
+  | { type: "stream_event"; parent_tool_use_id: string | null; event: { type: string; usage?: { output_tokens: number } } };
+
 export async function connectAgent(
   profile: Profile,
   handlers: {
@@ -253,6 +258,7 @@ export async function connectAgent(
     onPermission: (request: RequestPermissionRequest) => Promise<RequestPermissionResponse>;
     onQuestion: (request: CreateElicitationRequest) => Promise<CreateElicitationResponse>;
     onBackgroundTask?: (task: BackgroundTask) => void;
+    onClaudeMessage?: (message: ClaudeMessage) => void;
   },
   isReadOnly = false,
 ) {
@@ -287,6 +293,7 @@ export async function connectAgent(
   const connection = client({ name: "fes" })
     .onNotification(methods.client.session.update, ({ params }) => handlers.onUpdate(params.update))
     .onNotification(methods.client.quota.statusUpdate, ({ params }) => handlers.onLimits(params.pools))
+    .onNotification("_claude/sdkMessage", (params) => params as { message: ClaudeMessage }, ({ params }) => handlers.onClaudeMessage?.(params.message))
     .onRequest(methods.client.session.requestPermission, ({ params }) => handlers.onPermission(params))
     .onRequest(methods.client.elicitation.create, ({ params }) => handlers.onQuestion(params))
     .connect({ writable: stream.writable, readable: stream.readable.pipeThrough(withoutTasks) });
@@ -308,7 +315,8 @@ export async function connectAgent(
       // Cursors are the points where a session can be cut, for going back to an earlier message.
       clientCapabilities: {
         elicitation: { form: {} },
-        session: { cursors: {} },
+        // Claude's tokens are counted from its own messages, which also tell them while it thinks.
+        session: { cursors: {}, ...(profile.agent === "codex" && { tokenUsage: {} }) },
         // Makes the adapter tell what runs in the background. In Codex the same switch takes away the own answer to a question.
         ...(profile.agent === "claude" && { _meta: { jetbrains: { air: { version: 1, capabilities: ["asyncTasks"] } } } }),
       },

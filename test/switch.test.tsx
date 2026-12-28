@@ -246,7 +246,7 @@ async function startFes(options: { continue?: boolean; profile?: string } = {}) 
     const count = requests.length;
     await type(text);
     await waitFor(`reply ${count + 1}`);
-    return waitFor("Working", true);
+    return waitFor("esc to stop", true);
   };
   const use = async (name: string) => {
     await type(`/use ${name}`);
@@ -260,7 +260,7 @@ async function startFes(options: { continue?: boolean; profile?: string } = {}) 
     await waitFor("Press esc again");
     tui.mockInput.pressEscape();
     await waitFor("go back to before");
-    for (let press = 0; press < presses; press++) tui.mockInput.pressArrow("down");
+    for (let press = 0; press < presses; press++) tui.mockInput.pressArrow("up");
     tui.mockInput.pressEnter();
     const frame = await waitFor("Conversation only");
     for (let press = 0; press < ["Conversation and code", "Conversation only", "Code only"].indexOf(choice); press++) tui.mockInput.pressArrow("down");
@@ -409,7 +409,7 @@ test("tab twice opens the list of agents, and a message waits for the chosen one
   await fes.type("/use codex");
   await fes.type("who are you?");
   await fes.waitFor(`reply ${count + 1}`);
-  await fes.waitFor("Working", true);
+  await fes.waitFor("esc to stop", true);
   expect(requests.slice(count).map(({ key }) => key)).toEqual(["key-codex"]);
 }, 60_000);
 
@@ -576,7 +576,7 @@ test("compact stays out of prompt history", async () => {
   await fes.ask("before compact");
   const prompts = listPrompts(cwd);
   await fes.type("/compact ");
-  await fes.waitFor("Working", true);
+  await fes.waitFor("esc to stop", true);
   expect(listPrompts(cwd)).toEqual(prompts);
   expect(fes.tui.captureCharFrame()).not.toContain("/compact");
 }, 60_000);
@@ -636,12 +636,12 @@ test.skipIf(!installedAgy || isWindows)("antigravity asks for its login and join
 
   // It cannot be steered, and Fes says so.
   await fes.type("WAIT-A-BIT");
-  await fes.waitFor("Working");
+  await fes.waitFor("esc to stop");
   await Bun.sleep(1000);
   await fes.type("one more thing");
   expect(await fes.waitFor("cannot be steered")).toContain("→ one more thing (next)");
   await fes.waitFor("cannot be steered", true);
-  await fes.waitFor("Working", true);
+  await fes.waitFor("esc to stop", true);
 
   await fes.use("claude");
   await fes.ask("thanks");
@@ -669,7 +669,7 @@ test("an edit waits for permission and the next agent hears about it", async () 
   fes.tui.mockInput.pressKey("1");
   await fes.waitFor("1 file edited");
   expect(existsSync(join(cwd, "note.txt"))).toBe(true);
-  await fes.waitFor("Working", true);
+  await fes.waitFor("esc to stop", true);
 
   await fes.use("codex");
   await fes.ask("what happened?");
@@ -691,7 +691,7 @@ test("a notification comes when the agent waits or is done, but only in another 
   await Bun.sleep(600);
   fes.tui.mockInput.pressKey("1");
   await fes.waitFor("1 file edited");
-  await fes.waitFor("Working", true);
+  await fes.waitFor("esc to stop", true);
   expect(notifications.slice(1)).toEqual(["Fes · project: claude is done"]);
 
   fes.tui.renderer.emit("focus");
@@ -731,7 +731,7 @@ test("the changes can be reviewed while the agent works, without answering it", 
   await Bun.sleep(600);
   fes.tui.mockInput.pressKey("1");
   await fes.waitFor("1 file edited (↓)");
-  await fes.waitFor("Working", true);
+  await fes.waitFor("esc to stop", true);
 
   await fes.type("/diff");
   const frame = await fes.waitFor("note.txt  +1 -0 · new · claude");
@@ -755,7 +755,7 @@ test("a reply is saved while it is still being written, and a notice does not sp
   expect(saved()[0]).toBe("The first ha");
 
   await fes.waitFor("The first half and the rest.");
-  await fes.waitFor("Working", true);
+  await fes.waitFor("esc to stop", true);
   expect(saved()[0]).toBe("The first half and the rest.");
   expect(saved()[1]).not.toStartWith("The first");
 }, 60_000);
@@ -798,7 +798,7 @@ test("an agent is renamed and deleted in the list", async () => {
   await type("/delegate bob paint it");
   await waitFor("bob is done:");
   await reportRead(waitFor);
-  await waitFor("Working", true);
+  await waitFor("esc to stop", true);
 
   const remove = async (name: string) => {
     await openList();
@@ -947,7 +947,7 @@ test("a custom answer stays beside the numbered option", async () => {
   expect(frame).toMatch(/3\. Type your own answer +Green 12/);
   expect(frame).toContain("2. Blue");
   fes.tui.mockInput.pressEnter();
-  await fes.waitFor("Working", true);
+  await fes.waitFor("esc to stop", true);
   expect(requests.at(-1)!.body).toContain("Green 12");
 }, 60_000);
 
@@ -959,7 +959,7 @@ test("claude can ask the user a question", async () => {
   fes.tui.mockInput.pressArrow("down");
   fes.tui.mockInput.pressEnter();
   await fes.waitFor("Waiting for you", true);
-  await fes.waitFor("Working", true);
+  await fes.waitFor("esc to stop", true);
   expect(requests.at(-1)!.body).toContain("Blue");
 }, 60_000);
 
@@ -968,12 +968,12 @@ test("an answer to codex after its turn starts a visible turn that can be stoppe
   await fes.type("ASK-LATER");
   await fes.waitFor("Type your own answer");
   await fes.waitFor("Waiting for you", true);
-  await fes.waitFor("Working", true);
+  await fes.waitFor("esc to stop", true);
   const previous = requests.length;
   fes.tui.mockInput.pressArrow("down");
   fes.tui.mockInput.pressEnter();
-  await fes.waitFor("Working");
-  await fes.waitFor("Working", true);
+  await fes.waitFor("esc to stop");
+  await fes.waitFor("esc to stop", true);
   expect(requests.length).toBe(previous + 1);
   expect(requests.at(-1)!.body).toContain("Blue");
   await fes.exit();
@@ -983,12 +983,12 @@ test("an answer to codex after its turn starts a visible turn that can be stoppe
   await next.waitFor("Type your own answer");
   await next.waitFor("Waiting for you", true);
   next.tui.mockInput.pressEnter();
-  await next.waitFor("Working");
+  await next.waitFor("esc to stop");
   await next.type("change the color");
   await next.waitFor("→ change the color (steer)");
   next.tui.mockInput.pressEscape();
   await next.waitFor("Stopped");
-  await next.waitFor("Working", true);
+  await next.waitFor("esc to stop", true);
   expect(requests.at(-1)!.body).toContain("change the color");
 }, 60_000);
 
@@ -1016,7 +1016,7 @@ test("codex continues from the history when it cannot read the other account's s
   rejectEncryptedFor = "key-codex-2";
   await fes.type("go on");
   await fes.waitFor("cannot read the other account's session");
-  await fes.waitFor("Working", true);
+  await fes.waitFor("esc to stop", true);
   expect(requests.at(-1)!.body).toContain("RED-DOG");
 }, 60_000);
 
@@ -1058,7 +1058,7 @@ test("a reached limit offers the other accounts and the work goes on there", asy
   const count = requests.length;
   fes.tui.mockInput.pressKey("1");
   await fes.waitFor(`reply ${count + 1}`);
-  await fes.waitFor("Working", true);
+  await fes.waitFor("esc to stop", true);
   expect(requests.at(-1)!.key).toBe("key-claude");
   expect(requests.at(-1)!.body).toContain("PINK-YAK");
   expect(requests.at(-1)!.body).toContain("count the yaks");
@@ -1077,7 +1077,7 @@ test.skipIf(isWindows)("a shell command runs without the agent, which hears abou
   await fes.type("!echo out; echo err >&2; exit 3");
   const frame = await fes.waitFor("(exit code 3)");
   expect(frame).toMatch(/out\s+│\s+err/);
-  await fes.waitFor("Working", true);
+  await fes.waitFor("esc to stop", true);
   expect(requests).toHaveLength(count);
 
   // A command that is still running is not lost when the terminal is closed. The \x9e would swallow the rest of the line.
@@ -1086,15 +1086,15 @@ test.skipIf(isWindows)("a shell command runs without the agent, which hears abou
   await Bun.sleep(1100);
   const { db } = await import("../src/db.ts");
   expect(db.query<{ text: string }, []>("SELECT text FROM messages ORDER BY id DESC LIMIT 1").get()!.text).toEndWith("\nbegun");
-  await fes.waitFor("Working", true);
+  await fes.waitFor("esc to stop", true);
 
   // esc also ends what the command started.
   await fes.type("!sleep 47 & sleep 48");
-  await fes.waitFor("Working");
+  await fes.waitFor("esc to stop");
   await Bun.sleep(300);
   fes.tui.mockInput.pressEscape();
   await fes.waitFor("(stopped)");
-  await fes.waitFor("Working", true);
+  await fes.waitFor("esc to stop", true);
   expect(Bun.spawnSync(["pgrep", "-f", "^sleep 4[78]$"]).stdout.toString()).toBe("");
 
   await fes.ask("what did I run?");
@@ -1115,7 +1115,7 @@ test("an image viewed by Codex appears in the transcript and on resume", async (
   const fes = await startFes({ profile: "codex" });
   await fes.type("VIEW-SCREENSHOT");
   await fes.waitFor("[Expand] Fes screenshot.png");
-  await fes.waitFor("Working", true);
+  await fes.waitFor("esc to stop", true);
   await fes.tui.mockInput.typeText("keep this draft");
   const frame = await fes.waitFor("keep this draft");
   const rows = frame.split("\n");
@@ -1151,7 +1151,7 @@ test("an image read by Claude stays in Fes when switching agents", async () => {
   const fes = await startFes();
   await fes.type("READ-SCREENSHOT");
   await fes.waitFor("reply ");
-  await fes.waitFor("Working", true);
+  await fes.waitFor("esc to stop", true);
   await fes.waitFor("[Expand] Image");
   await fes.exit();
   const resumed = await startFes({ continue: true });
@@ -1231,7 +1231,7 @@ test("esc twice goes back to a message, with the code, and the agent forgets the
   await Bun.sleep(600);
   tui.mockInput.pressKey("1");
   await waitFor("1 file edited");
-  await waitFor("Working", true);
+  await waitFor("esc to stop", true);
   expect(existsSync(note)).toBe(true);
 
   // Claude knows its own reply from its session and the one of codex from the history.
@@ -1255,13 +1255,14 @@ test("esc twice goes back to a message, with the code, and the agent forgets the
   // The mistake is undone, and then only the code is taken back, which the agent is told.
   await type("/undo");
   await waitFor("Bring back the code");
-  tui.mockInput.pressArrow("up");
+  // Above the oldest message, which is one step around from the newest one.
+  tui.mockInput.pressArrow("down");
   tui.mockInput.pressEnter();
   await waitFor("Brought back the changes to note.txt");
   expect(readFileSync(note, "utf8")).toBe("hi\n");
   await goBack(0, "Code only");
   while (existsSync(note)) await Bun.sleep(20);
-  await waitFor("Working", true);
+  await waitFor("esc to stop", true);
   await ask("and now CHERRY");
   expect(requests.at(-1)!.body).toContain("Took back the changes to note.txt");
 
@@ -1306,7 +1307,7 @@ test("a message sent while an agent works steers it, or waits when the user pref
   // A text-only reply has no tool boundary, so the message stays editable until the reply ends.
   await waitFor("→ also say KIWI (steer)");
   await waitFor("The first half and the rest.");
-  await waitFor("Working", true);
+  await waitFor("esc to stop", true);
   let frame = tui.captureCharFrame();
   expect(requests.at(-1)!.body).toContain("also say KIWI");
   expect(frame).toMatch(/The first half and the rest\.[^]*→ also say KIWI[^]*reply \d+/);
@@ -1328,7 +1329,7 @@ test("a message sent while an agent works steers it, or waits when the user pref
   await waitFor("enter to change", true);
   await use("codex");
   await type("WAIT-A-BIT");
-  await waitFor("Working");
+  await waitFor("esc to stop");
   await Bun.sleep(1000);
   await type("then LYCHEE");
   frame = await waitFor("→ then LYCHEE (next)");
@@ -1344,7 +1345,7 @@ test("a message sent while an agent works steers it, or waits when the user pref
   await tui.mockMouse.click(frame.split("\n")[send + 1]!.indexOf("[Send now]") + 2, send + 1);
   await waitFor("Stopped");
   await waitFor("→ then LYCHEE (now)", true);
-  await waitFor("Working", true);
+  await waitFor("esc to stop", true);
   expect(tui.captureCharFrame()).toMatch(/Stopped[^]*→ then LYCHEE[^]*reply \d+/);
   expect(requests.at(-1)!.body).toContain("then LYCHEE");
   expect(requests.at(-1)!.body).not.toContain("PAPAYA");
@@ -1362,7 +1363,7 @@ async function steersAfterTool(agent: string, tool: string) {
   const { tui, waitFor, type } = await startFes({ profile: agent });
   const count = requests.length;
   await type(`${tool}, not WAIT-A-BIT`);
-  await waitFor("Working");
+  await waitFor("esc to stop");
   await Bun.sleep(1000);
   await type("also say KIWI");
   await waitFor("→ also say KIWI (steer)");
@@ -1375,7 +1376,7 @@ async function steersAfterTool(agent: string, tool: string) {
   tui.mockInput.pressEnter({ ctrl: true });
   await waitFor("→ later PAPAYA (next)");
   await waitFor("PAPAYA (next)", true);
-  await waitFor("Working", true);
+  await waitFor("esc to stop", true);
   expect(tui.captureCharFrame()).toMatch(/→ also say KIWI\s+sent after tool \(steer\)[^]*reply \d+[^]*→ later PAPAYA[^]*reply \d+/);
   expect(requests.slice(count).some(({ body }) => body.includes("KIWI") && !body.includes("PAPAYA"))).toBe(true);
   expect(requests.at(-1)!.body).toContain("PAPAYA");
@@ -1389,13 +1390,13 @@ async function steers(agent: string) {
   const { tui, waitFor, type, use } = await startFes();
   if (agent !== "claude") await use(agent);
   await type("WAIT-A-BIT");
-  await waitFor("Working");
+  await waitFor("esc to stop");
   await Bun.sleep(1500);
   await type("also say KIWI");
   const frame = await waitFor("→ also say KIWI");
   expect(frame).not.toContain("(next)");
   expect(frame).not.toContain("reply");
-  await waitFor("Working", true);
+  await waitFor("esc to stop", true);
   expect(requests.at(-1)!.body).toMatch(/WAIT-A-BIT[^]*also say KIWI/);
   expect(tui.captureCharFrame()).not.toMatch(/reply \d+reply/);
   expect(requests.at(-1)!.body).not.toContain("conversation_history");
@@ -1403,7 +1404,7 @@ async function steers(agent: string) {
   // Esc sends what waits without waiting for the current reply.
   isWaitDue = true;
   await type("WAIT-A-BIT again");
-  await waitFor("Working");
+  await waitFor("esc to stop");
   await Bun.sleep(1000);
   await type("remember MANGO");
   await waitFor("→ remember MANGO");
@@ -1411,7 +1412,7 @@ async function steers(agent: string) {
   await type("and now?");
   await waitFor("Stopped");
   await waitFor("and now?");
-  await waitFor("Working", true);
+  await waitFor("esc to stop", true);
   expect(requests.at(-1)!.body).toContain("MANGO");
   expect(requests.at(-1)!.body).toContain("and now?");
 }
@@ -1476,12 +1477,12 @@ test("a quick question is answered during the work and stays out of the conversa
   await waitFor("The first ha");
   await type("/btw QUICK-ONE which word?");
   await waitFor("claude is answering…");
-  expect(await waitFor("enter or esc to close")).toMatch(/Working[^]*\/btw QUICK-ONE which word\?[^]*reply \d+/);
+  expect(await waitFor("enter or esc to close")).toMatch(/Writing[^]*\/btw QUICK-ONE which word\?[^]*reply \d+/);
   expect(requests.at(-1)!.body).toMatch(/PINK-HARE[^]*SLOW-REPLY[^]*QUICK-ONE/);
   tui.mockInput.pressEnter();
   await waitFor("QUICK-ONE", true);
   await waitFor("The first half and the rest.");
-  await waitFor("Working", true);
+  await waitFor("esc to stop", true);
 
   // It cannot change anything, and closing it early leaves nothing behind.
   await type("/btw CREATE-FILE now");
@@ -1523,7 +1524,7 @@ test("the last reply or the code in it can be copied", async () => {
 
   await type("CODE-REPLY please");
   await waitFor("Then:");
-  await waitFor("Working", true);
+  await waitFor("esc to stop", true);
   await type("/copy");
   expect(await waitFor("Whole reply")).toMatch(/bun install +sh · 2 lines[^]*if x: +py · 2 lines/);
   tui.mockInput.pressArrow("down");
@@ -1553,7 +1554,7 @@ test("a question to another agent waits for the reply and can be stopped", async
   tui.mockInput.pressEscape();
   await waitFor("Stopped");
   await waitFor("KIWI (next)", true);
-  await waitFor("Working", true);
+  await waitFor("esc to stop", true);
   expect(requests.at(-1)!.key).toBe("key-claude");
   expect(requests.at(-1)!.body).toContain("KIWI");
   await ask("still there?");
@@ -1621,7 +1622,7 @@ test("a conversation of another project opens only from the list of all projects
   await ask("where are you?");
   expect(requests.at(-1)!.body).toContain("ELSEWHERE question");
   await type("!pwd");
-  await waitFor("Working", true);
+  await waitFor("esc to stop", true);
   // PowerShell prints a Path header before the actual working directory.
   expect(tui.captureCharFrame()).toMatch(/! pwd\s+(?:│[^\n]*\n\s*)*│ .*other-project/);
 }, 60_000);
@@ -1638,7 +1639,7 @@ async function moves(agent: string) {
   if (agent !== "claude") await use(agent);
   await ask("remember PAPAYA");
   await type("!echo old > made-before.txt");
-  await waitFor("Working", true);
+  await waitFor("esc to stop", true);
 
   await type("/cd ../nowhere");
   await waitFor(`There is no folder ${join(root, "nowhere")}`);
@@ -1653,7 +1654,7 @@ async function moves(agent: string) {
   expect(body).toContain(move);
   if (agent !== "opencode") expect(body).toContain(JSON.stringify(agent === "claude" ? `Primary working directory: ${target}` : `<cwd>${target}</cwd>`).slice(1, -1));
   await type("!echo new > made-after.txt");
-  await waitFor("Working", true);
+  await waitFor("esc to stop", true);
   expect(existsSync(join(target, "made-after.txt"))).toBe(true);
 
   // The copies of the old project must not be written into this one.
@@ -1678,13 +1679,13 @@ test("a task goes to another agent and the user goes on meanwhile", async () => 
   await ask("the secret word is GRAY-HERON");
   await type("/delegate codex CODEX-WRITE a note");
   await waitFor("codex in the background");
-  await waitFor("Working", true);
+  await waitFor("esc to stop", true);
   await type("CREATE-OTHER please");
   await waitFor("Allow this?");
   await Bun.sleep(600);
   tui.mockInput.pressKey("1");
   await waitFor("+1 -0");
-  await waitFor("Working", true);
+  await waitFor("esc to stop", true);
   let frame = await ask("and what is two plus two?");
   expect(frame).toMatch(/codex in the background \d+s +CODEX-WRITE a note +\/tasks/);
   await type("/undo");
@@ -1693,7 +1694,7 @@ test("a task goes to another agent and the user goes on meanwhile", async () => 
   delegateGate.resolve();
   await waitFor("codex is done: CODEX-WRITE a note");
   await reportRead(waitFor);
-  frame = await waitFor("Working", true);
+  frame = await waitFor("esc to stop", true);
   expect(frame).toMatch(/codex in the background: CODEX-WRITE a note[^]*⬢ codex[^]*echo hi > note.txt[^]*reply \d+[^]*codex is done: CODEX-WRITE a note[^]*⬢ claude[^]*reply \d+/);
   expect(frame).not.toMatch(/in the background \d+s/);
   expect(existsSync(join(cwd, "note.txt"))).toBe(true);
@@ -1722,13 +1723,13 @@ test("a delegated task asks for itself, runs on the chosen model and can be stop
   await type("/delegate claude-2 CREATE-FILE please");
   let frame = await waitFor("Allow this for claude-2?");
   expect(frame).toContain("esc to stop claude-2");
-  await waitFor("Working", true);
+  await waitFor("esc to stop", true);
   // Esc is for the one who asks and not for the opened agent.
   tui.mockInput.pressEscape();
   await waitFor("The user stopped claude-2: CREATE-FILE please");
   expect(existsSync(join(cwd, "note.txt"))).toBe(false);
   // After a stop the user has the word, and the agent hears of it with the next message.
-  expect(tui.captureCharFrame()).not.toContain("Working");
+  expect(tui.captureCharFrame()).not.toContain("esc to stop");
   await ask("go on");
   expect(requests.at(-1)!.body).toContain("The user stopped claude-2");
 
@@ -1745,7 +1746,7 @@ test("a delegated task asks for itself, runs on the chosen model and can be stop
   tui.mockInput.pressEnter();
   frame = await waitFor("claude-2 in the background");
   expect(frame).toMatch(/→ \/delegate claude-2 \(Haiku[^)]*\) look around/);
-  await waitFor("Working", true);
+  await waitFor("esc to stop", true);
   await type("/resume");
   await waitFor("ctrl+d to delete");
   tui.mockInput.pressKey("d", { ctrl: true });
@@ -1760,7 +1761,7 @@ test("a delegated task asks for itself, runs on the chosen model and can be stop
   delegateGate.resolve();
   await waitFor("claude-2 is done: look around");
   await reportRead(waitFor);
-  await waitFor("Working", true);
+  await waitFor("esc to stop", true);
   expect(requests.findLast(({ key }) => key === "key-claude-2")!.model).toContain("haiku");
   expect(tui.captureCharFrame()).toMatch(/→ claude-2 · look around +done/);
   tui.mockInput.pressEscape();
@@ -1776,17 +1777,17 @@ test("claude goes on by itself when a command in the background is done", async 
   const { waitFor, type, ask } = await startFes();
   await type("RUN-IN-BACKGROUND please");
   await waitFor("claude in the background");
-  await waitFor("Working", true);
+  await waitFor("esc to stop", true);
   await ask("meanwhile, hello");
   await waitFor('Background command "sleeps" completed');
   await waitFor("in the background", true);
   await waitFor(`reply ${requests.length}`);
-  await waitFor("Working", true);
+  await waitFor("esc to stop", true);
   expect(requests.at(-1)!.body).toContain("<task-notification>");
 
   await type("LONG-IN-BACKGROUND please");
   await waitFor("claude in the background");
-  await waitFor("Working", true);
+  await waitFor("esc to stop", true);
   await type("/tasks");
   await waitFor("→ claude · sleeps long");
   await type("");
@@ -1799,7 +1800,7 @@ test("claude shows the diff that it asks about", async () => {
   await waitFor("Allow this?");
   await Bun.sleep(600);
   tui.mockInput.pressKey("1");
-  await waitFor("Working", true);
+  await waitFor("esc to stop", true);
   await type("EDIT-FILE please");
   await waitFor("Allow this?");
   expect(await waitFor("GOLD-THREAD")).toMatch(/Allow this\?[^]*GOLD-THREAD[^]*1\. Yes/);
@@ -1828,16 +1829,16 @@ test("a delegated task outlives a failing agent, and is not started after esc", 
   await waitFor("Stopped");
   await waitFor("! echo next");
   await Bun.sleep(3000);
-  expect(await waitFor("Working", true)).not.toContain("codex in the background");
+  expect(await waitFor("esc to stop", true)).not.toContain("codex in the background");
 
   await use("codex");
   await type("/delegate claude CREATE-FILE please");
   await waitFor("claude in the background");
-  await waitFor("Working", true);
+  await waitFor("esc to stop", true);
   isWaitDue = true;
   limitedKey = "key-codex";
   await type("WAIT-A-BIT");
-  await waitFor("Working");
+  await waitFor("esc to stop");
   await Bun.sleep(500);
   delegateGate.resolve();
   await waitFor("Allow this for claude?");
@@ -1856,25 +1857,25 @@ test("a turn that claude starts by itself can be stopped, and is taken back duri
   const { tui, waitFor, type, goBack } = await startFes();
   await type("RUN-IN-BACKGROUND, not WAIT-A-BIT");
   await waitFor("claude in the background");
-  await waitFor("Working", true);
+  await waitFor("esc to stop", true);
   isWaitDue = true;
   await waitFor('Background command "sleeps" completed');
-  await waitFor("Working");
+  await waitFor("esc to stop");
   await Bun.sleep(300);
   tui.mockInput.pressEscape();
   await waitFor("Stopped");
-  await waitFor("Working", true);
+  await waitFor("esc to stop", true);
 
   await type("RUN-IN-BACKGROUND again");
   await waitFor("claude in the background");
-  await waitFor("Working", true);
+  await waitFor("esc to stop", true);
   await type("/ask codex SLOW-ANSWER");
   await waitFor("codex is answering");
   // Stands in for what claude changes meanwhile.
   await waitFor("/tasks", true);
   writeFileSync(join(cwd, "note.txt"), "by claude\n");
   await waitFor("codex is answering", true);
-  await waitFor("Working", true);
+  await waitFor("esc to stop", true);
   await goBack(0, "Conversation and code");
   await waitFor("⬢ codex", true);
   expect(existsSync(join(cwd, "note.txt"))).toBe(false);
@@ -1893,7 +1894,7 @@ async function delegates(from: string, to: string) {
   if (from !== "claude") await use(from);
   await type(`/delegate ${to} look at the hats`);
   await waitFor(`${to} in the background`);
-  await waitFor("Working", true);
+  await waitFor("esc to stop", true);
   const { key, body } = requests.at(-1)!;
   expect(key).toBe(`key-${from}`);
   expect(body).toContain(`${to} works on it now`);
@@ -1902,7 +1903,7 @@ async function delegates(from: string, to: string) {
   delegateGate.resolve();
   await waitFor(`${to} is done: look at the hats`);
   await reportRead(waitFor);
-  await waitFor("Working", true);
+  await waitFor("esc to stop", true);
   expect(requests.at(-1)!.key).toBe(`key-${from}`);
   expect(requests.at(-1)!.body).toContain("Report of a delegated task");
 }
@@ -1929,7 +1930,7 @@ test("codex gets a skill of claude when the user allows it", async () => {
   await waitFor("CHEST-PURPOSE");
   await Bun.sleep(600);
   tui.mockInput.pressKey("3");
-  await waitFor("Working", true);
+  await waitFor("esc to stop", true);
   expect(requests.at(-1)!.body).toContain("The user does not want you to use the skill chest");
   expect(requests.at(-1)!.body).not.toContain("CHEST-SECRET");
 
@@ -1937,14 +1938,14 @@ test("codex gets a skill of claude when the user allows it", async () => {
   await waitFor("codex wants to use the skill kiln of claude");
   await Bun.sleep(600);
   tui.mockInput.pressKey("1");
-  await waitFor("Working", true);
+  await waitFor("esc to stop", true);
   expect(requests.at(-1)!.body).toContain("KILN-SECRET");
 
   await type("GET-SKILL chest again");
   await waitFor("codex wants to use the skill chest of claude");
   await Bun.sleep(600);
   tui.mockInput.pressKey("2");
-  await waitFor("Working", true);
+  await waitFor("esc to stop", true);
   expect(requests.at(-1)!.body).toContain(JSON.stringify(folder).slice(1, -1).replaceAll("\\", "\\\\"));
   await exit();
 
@@ -2014,7 +2015,7 @@ test("skills are named anywhere in a message", async () => {
   const accents = tui.captureSpans().lines.flatMap(({ spans }) => spans).filter(({ text }) => /^(claude@chest|codex@imagegen)$/.test(text.trim()));
   expect(accents.length).toBe(2);
   await type("for a pot");
-  await waitFor("Working", true);
+  await waitFor("esc to stop", true);
   await waitFor(`reply ${requests.length}`);
   const { body } = requests.at(-1)!;
   expect(body).toContain("use claude@chest and codex@imagegen for a pot");
@@ -2025,7 +2026,7 @@ test("skills are named anywhere in a message", async () => {
   // Written by hand it needs no menu, and at the end of a message the enter sends it.
   await type("now (claude@kiln), me@claude.ai, claude@nothing and /usr/bin with claude@kiln");
   await waitFor(`reply ${requests.length + 1}`);
-  await waitFor("Working", true);
+  await waitFor("esc to stop", true);
   expect(requests.at(-1)!.body).toContain("KILN-SECRET");
   expect(requests.at(-1)!.body.split("KILN-SECRET").length).toBe(2);
 }, 60_000);
@@ -2034,11 +2035,11 @@ test("a skill that is named while the agent works reaches it", async () => {
   syncSkills();
   const { waitFor, type } = await startFes();
   await type("WAIT-A-BIT");
-  await waitFor("Working");
+  await waitFor("esc to stop");
   await Bun.sleep(1500);
   await type("with claude@kiln");
   await waitFor("→ with claude@kiln");
-  await waitFor("Working", true);
+  await waitFor("esc to stop", true);
   expect(requests.at(-1)!.body).toMatch(/WAIT-A-BIT[^]*KILN-SECRET/);
 }, 60_000);
 
@@ -2049,13 +2050,13 @@ test("another agent gets the skills that are named in its task or question", asy
   await type("/delegate codex paint it with claude@kiln please");
   await waitFor("codex is done:");
   await reportRead(waitFor);
-  await waitFor("Working", true);
+  await waitFor("esc to stop", true);
   expect(requests.findLast(({ key }) => key === "key-codex")!.body).toContain("KILN-SECRET");
 
   await type("/ask codex is claude@chest good?");
   await waitFor("→ /ask codex");
   await waitFor(`reply ${requests.length + 1}`);
-  await waitFor("Working", true);
+  await waitFor("esc to stop", true);
   expect(requests.findLast(({ key }) => key === "key-codex")!.body).toContain("CHEST-SECRET");
 }, 60_000);
 
@@ -2070,7 +2071,7 @@ test("a delegated task asks for a skill itself", async () => {
   tui.mockInput.pressKey("1");
   await waitFor("codex is done: GET-SKILL kiln please");
   await reportRead(waitFor);
-  await waitFor("Working", true);
+  await waitFor("esc to stop", true);
   expect(requests.findLast(({ key }) => key === "key-codex")!.body).toContain("KILN-SECRET");
 }, 60_000);
 
@@ -2086,7 +2087,7 @@ test("a delegated task goes on with a skill that is allowed later", async () => 
   tui.mockInput.pressKey("1");
   await waitFor("codex is done: GET-SKILL kiln please");
   await reportRead(waitFor);
-  await waitFor("Working", true);
+  await waitFor("esc to stop", true);
   expect(requests.findLast(({ key }) => key === "key-codex")!.body).toContain("KILN-SECRET");
 }, 60_000);
 
@@ -2106,6 +2107,6 @@ async function getsSkill(profile: string, skill = "kiln", from = "claude") {
   await waitFor(`${profile} wants to use the skill ${skill} of ${from}`);
   await Bun.sleep(600);
   tui.mockInput.pressKey("1");
-  await waitFor("Working", true);
+  await waitFor("esc to stop", true);
   expect(requests.at(-1)!.body).toContain(`${skill.toUpperCase()}-SECRET`);
 }

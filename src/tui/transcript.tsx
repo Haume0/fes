@@ -12,7 +12,7 @@ const DETAIL_LINES = 20;
 const hunksOf = ({ path, oldText, newText }: FileChange) => structuredPatch(path, path, oldText, newText, undefined, undefined, { context: 2 }).hunks;
 
 // Agents name files in full; inside the project the short path is easier to read.
-const shorten = (text: string, cwd: string) => text.replaceAll(`${cwd}${sep}`, "");
+export const shorten = (text: string, cwd: string) => text.replaceAll(`${cwd}${sep}`, "");
 
 // Without line numbers: agents often send only the edited piece of a file, so the numbers would be wrong.
 export function Diff({ change, maxLines = Infinity }: { change: FileChange; maxLines?: number }) {
@@ -46,7 +46,7 @@ function Tool({ part, cwd, showDetails }: { part: Part; cwd: string; showDetails
           const lines = hunksOf(change).flatMap((hunk) => hunk.lines);
           return (
             <box key={index} flexDirection="column" border borderColor={color.border} paddingX={1} flexShrink={0}>
-              <text fg={color.muted} wrapMode="none" truncate>
+              <text fg={part.status === "running" ? color.text : color.muted} wrapMode="none" truncate>
                 {part.status === "failed" && <span fg={color.accent}>✗ </span>}
                 {shorten(change.path, cwd)}
                 <span fg={color.added}> +{lines.filter((line) => line.startsWith("+")).length}</span>
@@ -57,7 +57,7 @@ function Tool({ part, cwd, showDetails }: { part: Part; cwd: string; showDetails
           );
         })
       ) : (
-        <text fg={part.status === "failed" ? color.accent : color.faint} wrapMode="none" truncate paddingLeft={2}>
+        <text fg={part.status === "failed" ? color.accent : part.status === "running" ? color.text : color.faint} wrapMode="none" truncate paddingLeft={2}>
           {mark} {shorten(part.text, cwd).replaceAll("\n", " ")}
         </text>
       )}
@@ -145,7 +145,8 @@ export const TranscriptPart = memo(function TranscriptPart({
   }
   if (part.author === "user") {
     return (
-      <box flexDirection="row" marginTop={previous ? 2 : 0} flexShrink={0}>
+      // Filled across the whole width, because an arrow alone gets lost between the agent's paragraphs.
+      <box flexDirection="row" marginTop={previous ? 1 : 0} paddingX={1} backgroundColor={color.tag} flexShrink={0}>
         <text width={2} flexShrink={0} fg={color.accent}>
           →
         </text>
@@ -154,7 +155,7 @@ export const TranscriptPart = memo(function TranscriptPart({
             {/* The group in the pattern puts every mention at an odd place. */}
             {part.text.split(MENTION).map((piece, index) => (index % 2 ? <span key={index} fg={color.accent}>{piece}</span> : piece))}
           </strong>
-          {part.isSteer && <span fg={color.faint}>{"\n"}sent after tool (steer)</span>}
+          {part.isSteer && <span fg={color.muted}>{"\n"}sent after tool (steer)</span>}
         </text>
       </box>
     );

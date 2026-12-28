@@ -29,7 +29,7 @@ import { Review } from "./review.tsx";
 import { Rewind } from "./rewind.tsx";
 import { Setup } from "./setup.tsx";
 import { useTheme } from "./theme.tsx";
-import { TranscriptPart } from "./transcript.tsx";
+import { shorten, TranscriptPart } from "./transcript.tsx";
 
 // Fes commands that open a setting of the agent, by the category ACP gives it.
 const SETTING_COMMANDS = { model: "model", effort: "thought_level", permissions: "mode" };
@@ -351,7 +351,7 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
         ))}
       </scrollbox>
 
-      {inChat && <Status state={state} chat={chat} />}
+      {inChat && <Status state={state} chat={chat} cwd={cwd} />}
 
       {/* Not even hidden during a review or a login, because their keys would still answer. */}
       {inChat && !login && request?.kind === "permission" && <Permission key={request.id} {...request} />}
@@ -383,6 +383,8 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
       {!request && !login && picker && picker.kind !== "setup" && picker.kind !== "message" && picker.kind !== "models" && picker.kind !== "name" && (
         <Picker
           key={picker.kind}
+          // The newest is at the bottom, next to the input, and up goes back in time.
+          startAtEnd={picker.kind === "resume" || picker.kind === "rewind"}
           title={picker.kind === "use" ? "agent" : picker.kind === "rewind" ? "go back to before" : picker.kind === "folder" ? "it belongs to another folder" : picker.isEverywhere ? "resume in any project" : picker.kind}
           initialFilter={picker.filter}
           items={pickerItems(picker.kind)}
@@ -579,11 +581,11 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
       ];
     }
     if (kind === "rewind") {
-      const messages = state.parts.filter(({ author, kind }) => author === "user" && kind === "text").reverse();
+      const messages = state.parts.filter(({ author, kind }) => author === "user" && kind === "text");
       const undo = chat.undos.at(-1);
       return [
-        ...messages.map((message) => ({ name: message.text.replaceAll("\n", " "), pick: () => setPicker({ kind: "message", message }) })),
         ...(undo ? [{ name: "↺ Bring back the code", description: nameFiles(undo.undone), pick: () => void chat.bringBack() }] : []),
+        ...messages.map((message) => ({ name: message.text.replaceAll("\n", " "), pick: () => setPicker({ kind: "message", message }) })),
       ];
     }
     if (kind === "resume") {
@@ -627,6 +629,7 @@ function Picker({
   onClose,
   isEverywhere,
   onEverywhere,
+  startAtEnd,
 }: {
   title: string;
   initialFilter: string;
@@ -635,6 +638,7 @@ function Picker({
   onClose: () => void;
   isEverywhere?: boolean;
   onEverywhere?: () => void;
+  startAtEnd?: boolean;
 }) {
   const { color } = useTheme();
   const [filter, setFilter] = useState(initialFilter);
@@ -665,7 +669,7 @@ function Picker({
         <List
           key={`${title} ${filter}`}
           items={visible}
-          startAtEnd={!!onEverywhere}
+          startAtEnd={startAtEnd}
           onPick={(index) => {
             onClose();
             // Reopening what is already open would run two agents on the same session.
@@ -682,9 +686,43 @@ const durationSince = (start: number) => {
   return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
 };
 
-function Status({ state, chat }: { state: ChatState; chat: Chat }) {
+// The agents report their tokens in steps, such as 50 at a time, so the number runs up to the last one.
+function Tokens({ total }: { total: number }) {
+  const [shown, setShown] = useState(0);
+  const isBehind = shown < total;
+  useEffect(() => {
+    if (!isBehind) return;
+    // A part of what is left, so that a large step does not take longer than a small one.
+    const timer = setInterval(() => setShown((value) => Math.min(total, value + Math.max(3, Math.ceil((total - value) * 0.15)))), 50);
+    return () => clearInterval(timer);
+  }, [isBehind, total]);
+  // The real count can be lower than the estimate before it.
+  return <span>{` · ↓ ${Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 }).format(Math.min(shown, total)).toLowerCase()} tokens`}</span>;
+}
+
+// A light that moves over the text while the agent works.
+function Shimmer({ text }: { text: string }) {
   const { color } = useTheme();
-  const { plan, turnStartedAt, connection, opened, profile, requests, queue, canSteer, asked, aside, tasks } = state;
+  const [step, setStep] = useState(0);
+  useEffect(() => {
+    const timer = setInterval(() => setStep((value) => value + 1), 80);
+    return () => clearInterval(timer);
+  }, []);
+  // It starts before the text and rests a moment after it.
+  const start = (step % (text.length + 12)) - 3;
+  const [from, to] = [Math.max(0, start), Math.max(0, start + 3)];
+  return (
+    <>
+      <span fg={color.muted}>{text.slice(0, from)}</span>
+      <span fg={color.text}>{text.slice(from, to)}</span>
+      <span fg={color.muted}>{text.slice(to)}</span>
+    </>
+  );
+}
+
+function Status({ state, chat, cwd }: { state: ChatState; chat: Chat; cwd: string }) {
+  const { color } = useTheme();
+  const { plan, turnStartedAt, connection, opened, profile, requests, queue, canSteer, asked, aside, tasks, parts, isPrompting, isThinking, outputTokens } = state;
   const isBusy = turnStartedAt !== undefined || (connection === "opening" && opened.name === profile.name);
   const [tick, setTick] = useState(0);
   const isMoving = isBusy || tasks.length > 0;
@@ -695,6 +733,15 @@ function Status({ state, chat }: { state: ChatState; chat: Chat }) {
   }, [isMoving]);
   if (!isMoving) return <box height={1} flexShrink={0} />;
 
+  const running = parts.findLast(({ status }) => status === "running");
+  const last = parts.findLast(({ kind }) => kind !== "notice");
+  const activity = running
+    ? `${running.changes ? "Editing " : running.isCommand ? "Running " : ""}${shorten(running.changes?.[0]?.path ?? running.text, cwd).replaceAll("\n", " ")}`
+    : !isPrompting && !asked
+      ? "Working" // Fes itself is busy, such as with a snapshot or a "!" command.
+      : last?.kind === "text" && last.author !== "user" && !isThinking
+        ? "Writing"
+        : "Thinking";
   const open = plan.filter((entry) => entry.status !== "completed").length;
 
   return (
@@ -731,17 +778,22 @@ function Status({ state, chat }: { state: ChatState; chat: Chat }) {
         </box>
       ))}
       {isBusy && (
-        <text fg={color.text}>
-          <span fg={color.agent((turnStartedAt && asked) || profile.name, tick % 2 === 0)}>⬢ </span>
-          <strong>{requests.length > 0 ? "Waiting for you" : turnStartedAt ? (asked ? `${nameOf(asked)} is answering` : "Working") : `Opening ${nameOf(profile.name)}`}</strong>
+        <box flexDirection="row" height={1}>
+          <text fg={color.text} wrapMode="none" truncate flexShrink={1}>
+            <span fg={color.agent((turnStartedAt && asked) || profile.name, tick % 2 === 0)}>⬢ </span>
+            <strong>
+              {requests.length > 0 ? "Waiting for you" : <Shimmer text={turnStartedAt ? (asked ? `${nameOf(asked)} is answering · ${activity}` : activity) : `Opening ${nameOf(profile.name)}`} />}
+            </strong>
+          </text>
           {turnStartedAt && (
-            <span fg={color.faint}>
+            <text fg={color.faint} flexShrink={0}>
               {" "}
               {durationSince(turnStartedAt)}
+              {outputTokens > 0 && <Tokens total={outputTokens} />}
               {requests.length === 0 && !aside && (queue.length ? " · esc to stop and send · ↑ to edit" : " · esc to stop")}
-            </span>
+            </text>
           )}
-        </text>
+        </box>
       )}
       {queue.map(({ text, delivery }, index) => (
         <box key={index} flexDirection="column" flexShrink={0}>
@@ -754,7 +806,7 @@ function Status({ state, chat }: { state: ChatState; chat: Chat }) {
             </text>
           </box>
           {chat.canSendNow(text) && (
-            <text fg={color.accent} marginLeft={2} alignSelf="flex-start" onMouseDown={(event) => { if (event.button === 0) chat.sendNow(index); }}>
+            <text fg={color.muted} marginLeft={2} alignSelf="flex-start" onMouseDown={(event) => { if (event.button === 0) chat.sendNow(index); }}>
               [Send now]
             </text>
           )}
