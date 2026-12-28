@@ -968,6 +968,24 @@ test("codex shows the output of a command while it runs", async () => {
   expect(await waitFor("│ LAST-LINE")).toContain("│ FIRST-LINE");
 }, 60_000);
 
+test("a long pasted text is short in the input and sent in full", async () => {
+  const { tui, waitFor, ask } = await startFes();
+  const long = Array.from({ length: 20 }, (_, index) => `pasted $& row ${index + 1}`);
+  await tui.mockInput.typeText("look at ");
+  await tui.mockInput.pasteBracketedText(long.join("\r\n"));
+  await waitFor("│ → look at [Pasted text #1 +20 lines]");
+  await tui.mockInput.pasteBracketedText(long.join("\n"));
+  await waitFor("[Pasted text #2 +20 lines]");
+  tui.mockInput.pressBackspace();
+  await waitFor("[Pasted text #2", true);
+  await tui.mockInput.pasteBracketedText(" and\nthis");
+  await waitFor("this");
+  await ask(" please");
+  const { body } = requests.at(-1)!;
+  expect(body).toContain(JSON.stringify(`look at ${long.join("\n")} and\nthis please`).slice(1, -1));
+  expect(body).not.toContain("Pasted text");
+}, 60_000);
+
 test("conversations are deleted one after the other without a pause", async () => {
   const { db } = await import("../src/db.ts");
   const fes = await startFes();

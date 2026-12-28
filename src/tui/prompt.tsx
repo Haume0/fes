@@ -59,6 +59,8 @@ const SHORTCUTS = [
   ["ctrl+c, ctrl+d twice", "leave"],
 ];
 
+const PASTED = /\[Pasted text #(\d+)(?: \+\d+ lines)?\]/g;
+
 type MenuItem = ListItem & { pick: () => void; complete: () => void };
 
 export function Prompt({
@@ -93,6 +95,8 @@ export function Prompt({
   const [files, setFiles] = useState<string[]>([]);
   // A draft that waits until another message is sent.
   const [stashed, setStashed] = useState("");
+  // Long pasted texts, which the input only names. The number in the name is the place in here, from 1.
+  const pasted = useRef<string[]>([]);
   const recalled = useRef<{ prompts: string[]; index: number; draft: string }>(undefined);
 
   const command = draft.match(/^\/(\S*)$/)?.[1]?.toLowerCase();
@@ -189,7 +193,7 @@ export function Prompt({
     setInput(stashed);
     setStashed("");
     if (text.trim() === "/help") return setShowHelp(true);
-    onSubmit(text.trim(), queueOnly);
+    onSubmit(text.trim().replace(PASTED, (name, number) => pasted.current[number - 1] ?? name), queueOnly);
   }
 
   // The images are part of the text, so they are sent where the user put them.
@@ -211,7 +215,13 @@ export function Prompt({
     const text = new TextDecoder().decode(event.bytes);
     const paths = imagePaths(text);
     // Some terminals answer cmd+v with an empty paste when the clipboard only has an image.
-    if (text && paths.length === 0) return;
+    if (text && paths.length === 0) {
+      const lines = text.split(/\r\n|\r|\n/);
+      if (lines.length <= 3 && text.length <= 800) return;
+      event.preventDefault();
+      pasted.current.push(lines.join("\n"));
+      return input.current!.insertText(`[Pasted text #${pasted.current.length}${lines.length > 1 ? ` +${lines.length} lines` : ""}]`);
+    }
     event.preventDefault();
     if (text) void attach(paths.map((path) => new Bun.Image(path)));
     else void pasteFromClipboard();
@@ -258,6 +268,13 @@ export function Prompt({
     if (key.name === "v" && key.ctrl) {
       key.preventDefault();
       return void pasteFromClipboard();
+    }
+    // Half a name would no longer stand for the text.
+    const name = key.name === "backspace" && !input.current!.hasSelection() && beforeCursor.match(PASTED)?.at(-1);
+    if (name && beforeCursor.endsWith(name)) {
+      key.preventDefault();
+      for (const _ of name) input.current!.deleteCharBackward();
+      return;
     }
     if (key.name === "s" && key.ctrl) {
       key.preventDefault();

@@ -192,7 +192,7 @@ An extra account has its own login and shares the rest with the installed agent:
 |---|---|
 | `↑` | take pending messages back into the input, or recall earlier messages in this folder |
 | `ctrl+enter` | queue this message until the reply ends, even when **Preferred follow-up** is set to `steer` |
-| `ctrl+v` | paste an image; dragging an image file into the terminal works too |
+| `ctrl+v` | paste an image; dragging an image file into the terminal works too. A long text is shown as `[Pasted text #1 +20 lines]` and sent in full |
 | `ctrl+o` | show diffs and command output in the conversation |
 | `ctrl+t` | hide or show the to-dos |
 | `ctrl+s` | put the draft aside; it comes back after the next message |
