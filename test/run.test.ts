@@ -9,6 +9,8 @@ const home = join(root, "home");
 const cwd = join(root, "project");
 const fes = join(root, "fes");
 const dbPath = join(fes, "fes.db");
+const skillName = "fes-headless-test-skill";
+const skillText = "HEADLESS-SKILL-CONTENT";
 const claude = Bun.resolveSync(`@anthropic-ai/claude-agent-sdk-${process.platform}-${process.arch}/claude${process.platform === "win32" ? ".exe" : ""}`, import.meta.dir);
 const opencode = Bun.which("opencode");
 const agy = Bun.which("agy");
@@ -56,14 +58,17 @@ const api = Bun.serve({
     const answer = "Headless reply.";
     if (url.endsWith("/messages")) {
       const last = JSON.stringify(messages.findLast(({ role }: { role: string }) => role === "user"));
+      const skillCalls = messages.flatMap(({ content }: { content: unknown }) => Array.isArray(content) ? content : [])
+        .filter(({ type, name }: { type: string; name?: string }) => type === "tool_use" && name === "mcp__fes__skill").length;
       const tool = last.includes("REQUEST-WRITE") ? { name: "Write", input: { file_path: join(cwd, "unauthorized.txt"), content: "no" } }
         : last.includes("REQUEST-ANSWER") ? { name: "AskUserQuestion", input: { questions: [{ question: "Which color?", header: "Color", multiSelect: false, options: [{ label: "Red", description: "warm" }, { label: "Blue", description: "cool" }] }] } }
+        : body.includes("REQUEST-SKILL") && skillCalls < 2 ? { name: "mcp__fes__skill", input: { name: skillName } }
         : undefined;
       const message = { id: "msg_test", type: "message", role: "assistant", model, usage: { input_tokens: 1, output_tokens: 1 } };
       if (!stream) return Response.json({ ...message, content: [{ type: "text", text: answer }], stop_reason: "end_turn", stop_sequence: null });
       return sse([
         { type: "message_start", message: { ...message, content: [], stop_reason: null, stop_sequence: null } },
-        { type: "content_block_start", index: 0, content_block: tool ? { type: "tool_use", id: "tool_test", name: tool.name, input: {} } : { type: "text", text: "" } },
+        { type: "content_block_start", index: 0, content_block: tool ? { type: "tool_use", id: `tool_test_${skillCalls}`, name: tool.name, input: {} } : { type: "text", text: "" } },
         { type: "content_block_delta", index: 0, delta: tool ? { type: "input_json_delta", partial_json: JSON.stringify(tool.input) } : { type: "text_delta", text: answer } },
         { type: "content_block_stop", index: 0 },
         { type: "message_delta", delta: { stop_reason: tool ? "tool_use" : "end_turn", stop_sequence: null }, usage: { output_tokens: 1 } },
@@ -104,6 +109,9 @@ beforeAll(() => {
   writeFileSync(join(fes, "paths.json"), JSON.stringify({ claude, opencode, antigravity: agy, codex }));
   writeFileSync(join(fes, "settings.json"), JSON.stringify({ nicks: { "claude-2": "Work Claude" } }));
   writeFileSync(join(cwd, "CLAUDE.md"), "This project is called HEADLESS-CWD.\n");
+  const skill = join(cwd, ".codex", "skills", skillName);
+  mkdirSync(skill, { recursive: true });
+  writeFileSync(join(skill, "SKILL.md"), `---\nname: ${skillName}\ndescription: A headless test skill\n---\n${skillText}\n`);
   Object.assign(env, { ANTHROPIC_API_KEY: "key-claude", ANTHROPIC_BASE_URL: api.url.origin, OPENAI_API_KEY: "key-codex" });
   writeFileSync(join(fes, "profiles", "claude-2", "settings.json"), JSON.stringify({ env: { ANTHROPIC_API_KEY: "key-extra" } }));
   // The default of Claude lets a classifier approve instead of the user.
@@ -178,6 +186,38 @@ test("piped prompts, appended stdin and an idle open pipe", async () => {
   expect(Date.now() - start).toBeGreaterThanOrEqual(2900);
 }, 60_000);
 
+test("skills mentioned in prompt arguments or stdin reach the model", async () => {
+  const prompt = `Use codex@${skillName}`;
+  for (const [args, stdin] of [[[prompt], undefined], [[], prompt]] as const) {
+    expect(await run(["claude-2", ...args, "--cwd", cwd], stdin)).toEqual({ code: 0, out: "Headless reply.\n", err: "" });
+    expect(seen.at(-1)?.body).toContain(skillText);
+  }
+}, 45_000);
+
+test("unallowed skills warn once and the agent finishes", async () => {
+  const { code, out, err } = await run(["claude-2", "REQUEST-SKILL", "--cwd", cwd, "--json"]);
+  expect(code).toBe(0);
+  expect(JSON.parse(out)).toMatchObject({ status: "success", result: "Headless reply." });
+  expect(err).toBe(`Skill "codex@${skillName}" is not allowed here. Name it in the prompt or use --allow-skills.\n`);
+  expect(seen.at(-1)?.body).toContain("Continue without it and do not try to get it another way.");
+  expect(seen.at(-1)?.body).not.toContain(skillText);
+}, 25_000);
+
+test("folder permission and --allow-skills each grant access without changing the database", async () => {
+  const settings = join(fes, "settings.json");
+  const before = readFileSync(settings, "utf8");
+  for (const flags of [["--allow-skills"], []]) {
+    if (!flags.length) writeFileSync(settings, JSON.stringify({ ...JSON.parse(before), allowedSkills: { [cwd]: [skillName] } }));
+    try {
+      expect(await run(["claude-2", "REQUEST-SKILL", "--cwd", cwd, ...flags])).toEqual({ code: 0, out: "Headless reply.\n", err: "" });
+      expect(seen.at(-1)?.body).toContain(skillText);
+      expect(readFileSync(dbPath).toString("hex")).toEqual(dbBefore);
+    } finally {
+      if (!flags.length) writeFileSync(settings, before);
+    }
+  }
+}, 45_000);
+
 test("invalid arguments, profile and cwd report exit 2", async () => {
   for (const [args, message] of [
     [["claude", "Hello", "--stream"], "Unknown option"],
@@ -209,7 +249,7 @@ test("help and timeout while waiting for stdin work without connecting", async (
 
 test("permission and question cancel the turn", async () => {
   for (const [prompt, message] of [["REQUEST-WRITE", "Permission needed:"], ["REQUEST-ANSWER", "Which color?"]]) {
-    const { code, out, err } = await run(["claude", prompt!, "--cwd", cwd, "--json"]);
+    const { code, out, err } = await run(["claude", prompt!, "--cwd", cwd, "--json", "--allow-skills"]);
     expect(err).toContain(message!);
     expect(code).toBe(4);
     expect(JSON.parse(out)).toMatchObject({ status: "error", result: "", error: expect.stringContaining(message!) });

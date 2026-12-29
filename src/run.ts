@@ -5,8 +5,10 @@ import { join, resolve } from "node:path";
 import { AGENTS, askBeforeEdits, connectAgent, errorText, FES_HOME, findProgram, installAdapter, loginCommand, matchModel, modelsIn, READ_ONLY_MODES, sharedMcpServers } from "./agents.ts";
 import type { Profile } from "./db.ts";
 import { nameOf, profileNamed, readSettings } from "./settings.ts";
+import { mentionedSkills, readSkill, skillsOfOthers, withSkills } from "./skills.ts";
+import { serveTools, usesTool } from "./tools.ts";
 
-const USAGE = 'Usage: fes run <profile> "<prompt>" [--model <name>] [--cwd <dir>] [--json] [--read-only] [--timeout <seconds>] [--help]';
+const USAGE = 'Usage: fes run <profile> "<prompt>" [--model <name>] [--cwd <dir>] [--json] [--read-only] [--allow-skills] [--timeout <seconds>] [--help]';
 
 export async function run(args: string[]) {
   const started = Date.now();
@@ -20,6 +22,7 @@ export async function run(args: string[]) {
   let stoppedWith: number | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let connection: Awaited<ReturnType<typeof connectAgent>> | undefined;
+  let tools: ReturnType<typeof serveTools> | undefined;
   let sessionId: string | undefined;
   const controller = new AbortController();
   const { signal } = controller;
@@ -38,6 +41,7 @@ export async function run(args: string[]) {
     let cwd = process.cwd();
     let timeout: number | undefined;
     let readOnly = false;
+    let allowSkills = false;
     let help = false;
     // Find JSON mode even when validation fails before reaching the flag.
     json = args.slice(0, args.includes("--") ? args.indexOf("--") : args.length).includes("--json");
@@ -47,6 +51,7 @@ export async function run(args: string[]) {
       if (!positional && arg === "--") positional = true;
       else if (!positional && arg === "--json") continue;
       else if (!positional && arg === "--read-only") readOnly = true;
+      else if (!positional && arg === "--allow-skills") allowSkills = true;
       else if (!positional && arg === "--help") help = true;
       else if (!positional && ["--model", "--cwd", "--timeout"].includes(arg)) {
         const value = args[++i];
@@ -118,6 +123,22 @@ export async function run(args: string[]) {
       code = 1;
       const { agent: kind } = profile;
       const requestOptions = { cancellationSignal: signal };
+      const mentioned = mentionedSkills(cwd, prompt);
+      const skills = skillsOfOthers(cwd, kind);
+      const denied = new Set<string>();
+      tools = serveTools({
+        skills: () => skills,
+        async useSkill(name) {
+          const skill = skills.find((skill) => skill.mention === name || skill.name === name.split(":").at(-1));
+          if (skill && (allowSkills || mentioned.some(({ mention }) => mention === skill.mention) || readSettings().allowedSkills[cwd]?.includes(skill.name))) return readSkill(skill);
+          const label = skill?.mention ?? name;
+          if (!denied.has(label)) {
+            denied.add(label);
+            console.error(`Skill ${JSON.stringify(label)} is not allowed here. Name it in the prompt or use --allow-skills.`);
+          }
+          return "This skill is not allowed here. Continue without it and do not try to get it another way.";
+        },
+      });
       if (kind === "claude" || kind === "codex") await installAdapter(kind, console.error, signal);
       connection = await connectAgent(profile, {
         onUpdate(update) {
@@ -130,7 +151,10 @@ export async function run(args: string[]) {
           }
         },
         onLimits() {},
-        async onPermission({ toolCall }) {
+        async onPermission(request) {
+          const allow = request.options.find(({ kind }) => kind === "allow_once");
+          if (allow && usesTool(request, "skill")) return { outcome: { outcome: "selected", optionId: allow.optionId } };
+          const { toolCall } = request;
           const paths = toolCall.locations?.map(({ path }) => path).join(", ");
           stop(4, `Permission needed: ${toolCall.title}${paths ? ` (${paths})` : ""}`);
           return { outcome: { outcome: "cancelled" } };
@@ -147,7 +171,7 @@ export async function run(args: string[]) {
       const { agent } = connection;
       const session = await agent.request(methods.agent.session.new, {
         cwd,
-        mcpServers: await sharedMcpServers(profile, cwd),
+        mcpServers: [...(await sharedMcpServers(profile, cwd)), tools.mcpServer],
         // Claude's plan approval would otherwise turn a read-only answer into a permission request.
         _meta: { claudeCode: { options: { promptSuggestions: false, ...(readOnly && { disallowedTools: ["ExitPlanMode"] }) } } },
       }, requestOptions);
@@ -177,7 +201,7 @@ export async function run(args: string[]) {
         await askBeforeEdits(agent, sessionId, profile, config, signal);
       }
 
-      const { stopReason } = await agent.request(methods.agent.session.prompt, { sessionId, prompt: [{ type: "text", text: prompt }] }, requestOptions);
+      const { stopReason } = await agent.request(methods.agent.session.prompt, { sessionId, prompt: [{ type: "text", text: withSkills(prompt, mentioned) }] }, requestOptions);
       signal.throwIfAborted();
       if (stopReason === "cancelled" || stopReason === "refusal" || stopReason === "max_tokens" || stopReason === "max_turn_requests") {
         throw new Error(`The agent stopped: ${stopReason}.`);
@@ -194,8 +218,15 @@ export async function run(args: string[]) {
   } finally {
     clearTimeout(timer);
     if (signal.aborted && sessionId) void connection?.agent.notify(methods.agent.session.cancel, { sessionId }).catch(() => {});
-    await connection?.close();
-    process.off("SIGINT", interrupt);
+    try {
+      await tools?.stop();
+    } finally {
+      try {
+        await connection?.close();
+      } finally {
+        process.off("SIGINT", interrupt);
+      }
+    }
   }
 
   if (stoppedWith !== undefined) {
