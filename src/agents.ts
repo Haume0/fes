@@ -264,6 +264,9 @@ export type ClaudeMessage =
   | { type: "system"; subtype: "thinking_tokens"; estimated_tokens_delta: number }
   | { type: "stream_event"; parent_tool_use_id: string | null; event: { type: string; usage?: { output_tokens: number } } };
 
+// Check once per CLI and profile, including its managed Windows policy.
+const mxcSupport = new Map<string, Promise<boolean>>();
+
 export async function connectAgent(
   profile: Profile,
   handlers: {
@@ -279,8 +282,28 @@ export async function connectAgent(
   // Again at every start, because settings can be added to the installed agent after the account was.
   if (profile.name !== profile.agent) createAccountHome(profile as Account);
   mkdirSync(join(FES_HOME, "logs"), { recursive: true });
+  const env = profileEnv(profile);
+  if (profile.agent === "codex" && process.platform === "win32" && env.CODEX_PATH) {
+    const key = JSON.stringify([env.CODEX_PATH, env.CODEX_HOME]);
+    if (!mxcSupport.has(key)) {
+      const probe = Bun.spawn([env.CODEX_PATH, "-c", "windows.sandbox=mxc", "sandbox", "--include-managed-config", "--permission-profile", ":workspace", "--", "cmd.exe", "/d", "/c", "echo", "MXC_OK"], {
+        env, stdin: "ignore", stdout: "pipe", stderr: "ignore", windowsHide: true, timeout: 10_000,
+      });
+      mxcSupport.set(key, probe.exited.then(async (code) => code === 0 && (await new Response(probe.stdout).text()).trim() === "MXC_OK"));
+    }
+    if (await mxcSupport.get(key)) {
+      // prefer_mxc and CODEX_CONFIG alone still let background threads start elevated setup.
+      // CODEX_PATH is the adapter's executable hook. Pass the real path separately so accounts can share it.
+      const launcher = join(FES_HOME, "adapters", "codex-mxc.cmd");
+      mkdirSync(join(FES_HOME, "adapters"), { recursive: true });
+      const script = '@"%FES_CODEX_PATH%" -c windows.sandbox=mxc %*\r\n';
+      if (!existsSync(launcher) || readFileSync(launcher, "utf8") !== script) writeFileSync(launcher, script);
+      env.FES_CODEX_PATH = env.CODEX_PATH;
+      env.CODEX_PATH = launcher;
+    }
+  }
   const child = Bun.spawn(agentCommand(profile.agent), {
-    env: { ...profileEnv(profile), ...(isReadOnly && profile.agent === "opencode" && readOnlyOpenCode()) },
+    env: { ...env, ...(isReadOnly && profile.agent === "opencode" && readOnlyOpenCode()) },
     stdin: "pipe",
     stdout: "pipe",
     stderr: Bun.file(join(FES_HOME, "logs", `${profile.name}.log`)),
