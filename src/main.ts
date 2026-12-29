@@ -9,6 +9,7 @@ import { update } from "./update.ts";
 
 const USAGE = `fes                       start a conversation in this folder
 fes --continue            continue the last conversation in this folder
+fes run <profile>         send a prompt without opening the TUI
 fes profile add <name>    log in to an extra account, e.g. claude-2 or codex-2
 fes profile list          list installed agents and extra accounts
 fes path                  show where each agent is
@@ -20,6 +21,11 @@ fes --version             show the version`;
 
 const args = process.argv.slice(2);
 const command = args.join(" ");
+
+if (args[0] === "run") {
+  const { run } = await import("./run.ts");
+  process.exit(await run(args.slice(1)));
+}
 
 if (command === "--version" || command === "-v") {
   console.log(packageJson.version);

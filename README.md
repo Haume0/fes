@@ -168,6 +168,18 @@ An extra account has its own login and shares the rest with the installed agent:
 > [!IMPORTANT]
 > Fes is not affiliated with Anthropic, OpenAI, OpenCode or Google. Check your provider's terms before you use a subscription or several accounts through another client.
 
+## Run an agent without opening the TUI
+
+```sh
+fes run claude "Summarize this project" --read-only
+fes run "Work Claude" "Review this patch" --model sonnet --cwd ./project --json --timeout 90
+git diff | fes run opencode "Summarize these changes"
+```
+
+Use an agent name, an extra account such as `claude-2`, or its display name. Piped text is appended to the prompt or used on its own. Plain stdout contains the final answer, and `--json` returns one object even on failure. Diagnostics go to stderr.
+
+To call Fes from another agent, give it a shell command such as `fes run codex "Give a second opinion on this change" --read-only --timeout 60`. Claude Desktop needs shell access to run Fes. Each call opens a fresh session. If the agent asks for permission or an answer, Fes cancels the turn and exits with code 4. Timeout exits with 124 and Ctrl+C exits with 130.
+
 ## Keys and commands
 
 | Key or command | What it does |
@@ -193,7 +205,7 @@ An extra account has its own login and shares the rest with the installed agent:
 | `↑` | take pending messages back into the input, or recall earlier messages in this folder |
 | `ctrl+enter` | queue this message until the reply ends, even when **Preferred follow-up** is set to `steer` |
 | `ctrl+v` | paste an image; dragging an image file into the terminal works too. A long text is shown as `[Pasted text #1 +20 lines]` and sent in full |
-| `ctrl+o` | show diffs and command output in the conversation |
+| `ctrl+o` | show diffs and command output in the conversation, or click one to show only that |
 | `ctrl+t` | hide or show the to-dos |
 | `ctrl+b` | move the running command of Claude Code to the background, so that it goes on by itself |
 | `ctrl+s` | put the draft aside; it comes back after the next message |

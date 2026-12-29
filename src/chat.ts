@@ -18,7 +18,7 @@ import type {
   UsageUpdate,
 } from "@agentclientprotocol/sdk/unstable";
 import type { BackgroundTask, ClaudeMessage } from "./agents.ts";
-import { connectAgent, killTree, loginCommand, READ_ONLY_MODES, RUNNING_COMMAND, sharedMcpServers } from "./agents.ts";
+import { askBeforeEdits, connectAgent, errorText, killTree, loginCommand, matchModel, modelsIn, READ_ONLY_MODES, RUNNING_COMMAND, sharedMcpServers } from "./agents.ts";
 import { db, listLimits, listProfiles, saveLimits } from "./db.ts";
 import type { AgentSession, Conversation, Limits, Message, Profile, Turn } from "./db.ts";
 import { withHistory } from "./handoff.ts";
@@ -596,8 +596,7 @@ export class Chat {
       await askBeforeEdits(agent, sessionId, profile, configOptions ?? []);
       if (model) {
         const models = modelsIn(configOptions ?? []);
-        const plain = (text: string) => text.toLowerCase().replace(/[^a-z0-9.]/g, "");
-        const match = models.find(({ name, value }) => [name, value].some((text) => plain(text) === plain(model))) ?? models.find(({ name, value }) => plain(`${name} ${value}`).includes(plain(model)));
+        const match = matchModel(models, model);
         if (!match) throw new Error(`${nameOf(name)} has no model "${model}". Its models: ${models.map(({ name }) => name).join(", ") || "it does not offer a choice"}`);
         await agent.request(methods.agent.session.setConfigOption, { sessionId, configId: configOptions!.find(({ category }) => category === "model")!.id, value: match.value });
       }
@@ -1482,14 +1481,6 @@ function withTool(parts: Part[], update: ToolCall | ToolCallUpdate, author: stri
   return known ? parts.map((other) => (other === known ? part : other)) : [...parts, part];
 }
 
-// Codex can start in "Read-only", as it does on Windows without its sandbox. That mode promises to ask before an edit,
-// but the adapter starts sessions with an automatic reviewer that approves instead of the user, until a mode is set.
-async function askBeforeEdits(agent: Agent, sessionId: string, profile: Profile, options: SessionConfigOption[]) {
-  const mode = options.find(({ category }) => category === "mode");
-  if (profile.agent !== "codex" || mode?.currentValue !== "read-only") return;
-  await agent.request(methods.agent.session.setConfigOption, { sessionId, configId: mode.id, value: "read-only" });
-}
-
 // Whether the agent asks for a tool of Fes. Antigravity calls all of them through one of its own.
 function usesTool({ toolCall: { title, name, rawInput } }: RequestPermissionRequest, tool: string) {
   const { ServerName, ToolName } = (rawInput ?? {}) as { ServerName?: string; ToolName?: string };
@@ -1510,14 +1501,4 @@ function contentOf({ toolCall }: RequestPermissionRequest, parts: Part[]): ToolC
 function cancel(request: AgentRequest) {
   if (request.kind === "permission") request.answer({ outcome: { outcome: "cancelled" } });
   else if (request.kind === "question") request.answer({ action: "cancel" });
-}
-
-const modelsIn = (options: SessionConfigOption[]) => {
-  const option = options.find(({ category }) => category === "model");
-  return option?.type === "select" ? option.options.flatMap((entry) => ("options" in entry ? entry.options : [entry])) : [];
-};
-
-function errorText(error: unknown) {
-  const { message, data } = error as { message?: string; data?: { details?: string; message?: string } };
-  return data?.details ?? data?.message ?? message ?? String(error);
 }

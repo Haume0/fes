@@ -8,6 +8,7 @@ import type {
   QuotaPool,
   RequestPermissionRequest,
   RequestPermissionResponse,
+  SessionConfigOption,
   SessionUpdate,
 } from "@agentclientprotocol/sdk/unstable";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
@@ -115,7 +116,7 @@ function agentCommand(agent: Profile["agent"]) {
 
 // The adapters are not dependencies of the package: each brings its own copy of the agent as an optional package, over
 // 700 MB that Fes never runs, and only the one who installs can leave those out.
-export async function installAdapter(agent: keyof typeof ADAPTERS, onDownload: (text: string) => void) {
+export async function installAdapter(agent: keyof typeof ADAPTERS, onDownload: (text: string) => void, signal?: AbortSignal) {
   if (existsSync(adapterFile(agent))) return;
   onDownload(`Setting up ${agent} for the first time…`);
   mkdirSync(join(FES_HOME, "adapters"), { recursive: true });
@@ -125,7 +126,7 @@ export async function installAdapter(agent: keyof typeof ADAPTERS, onDownload: (
     // Without a package.json here, bun would add the adapter to a project in a folder above.
     writeFileSync(join(download, "package.json"), "{}");
     const name = `${ADAPTERS[agent]}@${packageJson.devDependencies[ADAPTERS[agent]]}`;
-    const bun = Bun.spawn([process.execPath, "add", "--omit=optional", name], { cwd: download, env: { ...process.env, BUN_BE_BUN: "1" }, stdout: "ignore", stderr: "pipe" });
+    const bun = Bun.spawn([process.execPath, "add", "--omit=optional", name], { cwd: download, env: { ...process.env, BUN_BE_BUN: "1" }, stdout: "ignore", stderr: "pipe", signal });
     const output = await new Response(bun.stderr).text();
     if ((await bun.exited) !== 0) throw new Error(`The adapter for ${agent} could not be downloaded:\n${output.trim()}`);
     // Another Fes that started at the same moment can be first.
@@ -278,6 +279,7 @@ export async function connectAgent(
     onClaudeMessage?: (message: ClaudeMessage) => void;
   },
   isReadOnly = false,
+  signal?: AbortSignal,
 ) {
   // Again at every start, because settings can be added to the installed agent after the account was.
   if (profile.name !== profile.agent) createAccountHome(profile as Account);
@@ -287,7 +289,7 @@ export async function connectAgent(
     const key = JSON.stringify([env.CODEX_PATH, env.CODEX_HOME]);
     if (!mxcSupport.has(key)) {
       const probe = Bun.spawn([env.CODEX_PATH, "-c", "windows.sandbox=mxc", "sandbox", "--include-managed-config", "--permission-profile", ":workspace", "--", "cmd.exe", "/d", "/c", "echo", "MXC_OK"], {
-        env, stdin: "ignore", stdout: "pipe", stderr: "ignore", windowsHide: true, timeout: 10_000,
+        env, stdin: "ignore", stdout: "pipe", stderr: "ignore", windowsHide: true, timeout: 10_000, signal,
       });
       mxcSupport.set(key, probe.exited.then(async (code) => code === 0 && (await new Response(probe.stdout).text()).trim() === "MXC_OK"));
     }
@@ -302,10 +304,12 @@ export async function connectAgent(
       env.CODEX_PATH = launcher;
     }
   }
+  signal?.throwIfAborted();
   const child = Bun.spawn(agentCommand(profile.agent), {
     env: { ...env, ...(isReadOnly && profile.agent === "opencode" && readOnlyOpenCode()) },
     stdin: "pipe",
     stdout: "pipe",
+    detached: !!signal && process.platform !== "win32",
     stderr: Bun.file(join(FES_HOME, "logs", `${profile.name}.log`)),
   });
 
@@ -337,12 +341,14 @@ export async function connectAgent(
 
   // Closing stdin lets the adapter stop the agent process it started; killing the adapter
   // leaves that process running on session files the next profile is about to open.
-  const close = async () => {
+  let closing: Promise<void> | undefined;
+  const close = () => closing ??= (async () => {
     child.stdin.end();
-    const killTimer = setTimeout(() => child.kill(), 5000);
+    // Give the adapter time to stop its agent, then stop the whole tree for a headless call.
+    const killTimer = setTimeout(() => signal ? killTree(child) : child.kill(), 5000);
     await child.exited;
     clearTimeout(killTimer);
-  };
+  })();
 
   try {
     const { agentCapabilities, _meta } = await connection.agent.request(methods.agent.initialize, {
@@ -351,19 +357,46 @@ export async function connectAgent(
       // Without form support the adapters take away the agent's tool for asking the user a question.
       // Cursors are the points where a session can be cut, for going back to an earlier message.
       clientCapabilities: {
-        elicitation: { form: {} },
+        elicitation: { form: {}, ...(signal && { url: {} }) },
         // Claude's tokens are counted from its own messages, which also tell them while it thinks.
         session: { cursors: {}, ...(profile.agent === "codex" && { tokenUsage: {} }) },
         // Makes the adapters tell what runs in the background. In Codex the same switch takes away the output of a command
         // while it runs, unless it is asked for.
         ...((profile.agent === "claude" || profile.agent === "codex") && { _meta: { terminal_output_delta: true, jetbrains: { air: { version: 1, capabilities: ["asyncTasks"] } } } }),
       },
-    });
+    }, { cancellationSignal: signal });
     // Not part of ACP yet, but the agents that can do it agree on this name.
     const canSteer = (_meta?.steering as { supported?: boolean } | undefined)?.supported === true;
+    signal?.throwIfAborted();
     return { agent: connection.agent, capabilities: agentCapabilities, canSteer, close, exited: child.exited };
   } catch (error) {
     await close();
     throw error;
   }
+}
+
+// Codex can start in "Read-only", as it does on Windows without its sandbox. That mode promises to ask before an edit,
+// but the adapter starts sessions with an automatic reviewer that approves instead of the user, until a mode is set.
+export async function askBeforeEdits(agent: Awaited<ReturnType<typeof connectAgent>>["agent"], sessionId: string, profile: Profile, options: SessionConfigOption[], signal?: AbortSignal) {
+  const mode = options.find(({ category }) => category === "mode");
+  if (profile.agent !== "codex" || mode?.currentValue !== "read-only") return;
+  await agent.request(methods.agent.session.setConfigOption, { sessionId, configId: mode.id, value: "read-only" }, { cancellationSignal: signal });
+}
+
+export const modelsIn = (options: SessionConfigOption[]) => {
+  const option = options.find(({ category }) => category === "model");
+  return option?.type === "select" ? option.options.flatMap((entry) => ("options" in entry ? entry.options : [entry])) : [];
+};
+
+export function errorText(error: unknown) {
+  const { message, data } = (error ?? {}) as { message?: string; data?: { details?: string; message?: string } };
+  return data?.details ?? data?.message ?? message ?? String(error);
+}
+
+export function matchModel(models: ReturnType<typeof modelsIn>, model: string) {
+  const plain = (text: string) => text.toLowerCase().replace(/[^a-z0-9.]/g, "");
+  const query = plain(model);
+  if (!query) return;
+  return models.find(({ name, value }) => [name, value].some((text) => plain(text) === query))
+    ?? models.find(({ name, value }) => plain(`${name} ${value}`).includes(query));
 }
