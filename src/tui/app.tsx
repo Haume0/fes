@@ -103,10 +103,11 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
     openConversation({ ...conversation, cwd: folder });
   }
 
-  function submit(text: string, queueOnly = false) {
+  function submit(text: string, queueOnly = false, agentCommand = false) {
     transcript.current?.scrollTo(transcript.current.scrollHeight);
 
     const [, command, argument = ""] = text.match(/^\/(\S+)\s*([\s\S]*)$/) ?? [];
+    if (agentCommand && command !== "logout") return chat.send(text, queueOnly, true);
     if (command === "exit" || command === "quit") return onExit(chat);
     if (command === "diff") return setIsReviewing(true);
     if (command === "logout" && (state.profile.agent === "codex" || state.profile.agent === "claude")) {

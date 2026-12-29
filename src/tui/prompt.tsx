@@ -79,7 +79,7 @@ export function Prompt({
   state: ChatState;
   input: RefObject<TextareaRenderable | null>;
   isActive: boolean;
-  onSubmit: (text: string, queueOnly?: boolean) => void;
+  onSubmit: (text: string, queueOnly?: boolean, agentCommand?: boolean) => void;
   onTasks: () => void;
   onEscape: (isTwice: boolean) => void;
   onSwitch: () => void;
@@ -99,6 +99,7 @@ export function Prompt({
   // Long pasted texts, which the input only names. The number in the name is the place in here, from 1.
   const pasted = useRef<string[]>([]);
   const recalled = useRef<{ prompts: string[]; index: number; draft: string }>(undefined);
+  const selectedAgentCommand = useRef<string | undefined>(undefined);
 
   const command = draft.match(/^\/(\S*)$/)?.[1]?.toLowerCase();
   const mention = beforeCursor.match(/(?:^|\s)@(\S*)$/)?.[1]?.toLowerCase();
@@ -131,8 +132,14 @@ export function Prompt({
   const pendingCommand = state.commands.find(({ name, input }) => input && draft === `/${name} `);
 
   function commandMenu(filter: string): MenuItem[] {
-    const known = [...FES_COMMANDS, ...state.commands.filter(({ name }) => !FES_COMMANDS.some((command) => command.name === name) && !skills.some((skill) => skill.name === name.split(":").at(-1)))];
-    if (state.profile.agent === "claude" && !known.some(({ name }) => name === "logout")) known.push({ name: "logout", description: "Sign out of the active account" });
+    const local = [...FES_COMMANDS];
+    // Sign-out always goes through the account confirmation, even when advertised by the agent.
+    const confirmLogout = state.profile.agent === "claude" || state.profile.agent === "codex";
+    if (confirmLogout) local.push({ name: "logout", description: "Sign out of the active account" });
+    const known = [
+      ...local.map((command) => ({ ...command, agent: false })),
+      ...state.commands.filter(({ name }) => !confirmLogout || name !== "logout").map((command) => ({ ...command, agent: true })),
+    ];
     const rank = ({ name, alias }: { name: string; alias?: string }) =>
       name === filter ? 0 : name.startsWith(filter) ? 1 : alias?.startsWith(filter) ? 2 : name.includes(filter) ? 3 : 4;
     return known
@@ -140,9 +147,12 @@ export function Prompt({
       .sort((a, b) => rank(a) - rank(b))
       .map((command) => ({
         name: `/${command.name}${rank(command) === 2 && "alias" in command ? ` (${command.alias})` : ""}`,
-        description: command.description,
-        pick: () => submit(`/${command.name}`),
-        complete: () => setInput(`/${command.name} `),
+        description: `${command.agent ? state.opened.agent : "Fes"} · ${command.description}`,
+        pick: () => submit(`/${command.name}`, false, command.agent),
+        complete: () => {
+          selectedAgentCommand.current = command.agent ? command.name : undefined;
+          setInput(`/${command.name} `);
+        },
       }));
   }
 
@@ -188,13 +198,14 @@ export function Prompt({
     input.current!.cursorOffset = Bun.stringWidth(text) + text.split("\n").length - 1;
   }
 
-  function submit(text: string, queueOnly = false) {
+  function submit(text: string, queueOnly = false, agentCommand = selectedAgentCommand.current !== undefined) {
     if (!text.trim()) return;
+    selectedAgentCommand.current = undefined;
     recalled.current = undefined;
     setInput(stashed);
     setStashed("");
-    if (text.trim() === "/help") return setShowHelp(true);
-    onSubmit(text.trim().replace(PASTED, (name, number) => pasted.current[number - 1] ?? name), queueOnly);
+    if (!agentCommand && text.trim() === "/help") return setShowHelp(true);
+    onSubmit(text.trim().replace(PASTED, (name, number) => pasted.current[number - 1] ?? name), queueOnly, agentCommand);
   }
 
   // The images are part of the text, so they are sent where the user put them.
@@ -230,6 +241,7 @@ export function Prompt({
 
   function handleChange() {
     const { plainText: text, cursorOffset } = input.current!;
+    if (selectedAgentCommand.current && text.match(/^\/(\S+)/)?.[1] !== selectedAgentCommand.current) selectedAgentCommand.current = undefined;
     if (text === "?" && draft === "") {
       input.current!.setText("");
       return flushSync(() => setShowHelp(!showHelp));
@@ -301,7 +313,8 @@ export function Prompt({
         const pending = chat.recallQueued(draft);
         if (pending) {
           recalled.current = undefined;
-          return recall(pending);
+          selectedAgentCommand.current = pending.agentCommand ? pending.text.match(/^\/(\S+)/)?.[1] : undefined;
+          return recall(pending.text);
         }
       }
       const history = recalled.current ?? { prompts: listPrompts(cwd), index: -1, draft };

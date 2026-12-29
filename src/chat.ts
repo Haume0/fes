@@ -88,7 +88,7 @@ export type ChatState = {
   outputTokens: number;
   parts: Part[];
   plan: PlanEntry[];
-  queue: { text: string; delivery: "steer" | "next" | "now" }[];
+  queue: { text: string; delivery: "steer" | "next" | "now"; agentCommand?: boolean }[];
   requests: AgentRequest[];
   options: SessionConfigOption[];
   commands: AvailableCommand[];
@@ -140,6 +140,7 @@ const SKILL_ANSWER_TIME = 25_000;
 // "/ask codex is this right?"
 const ASK = /^\/ask\s+(\S+)\s+([\s\S]+)$/;
 const isForAnother = (text: string) => text.startsWith("!") || ASK.test(text);
+const SLASH_COMMAND = /^\/\S+/;
 // Match only the adapter's own forms. A similarly named skill can start real work.
 function isSessionCommand(agent: Profile["agent"], text: string) {
   const command = text.trimEnd();
@@ -301,9 +302,14 @@ export class Chat {
   }
 
   private async open(profile: Profile) {
+    const opening = this.lastSwitch;
     this.agentIsUpToDate = false;
     const connection = await connectAgent(profile, {
-      onUpdate: (update) => this.receive(update),
+      onUpdate: (update) => {
+        // A closing agent can still publish its command list while the next one opens.
+        if (update.sessionUpdate === "available_commands_update" && opening !== this.lastSwitch) return;
+        this.receive(update);
+      },
       onLimits: (pools) => this.receiveLimits(profile, pools),
       onPermission: (request) => {
         const allow = request.options.find(({ kind }) => kind === "allow_once");
@@ -362,13 +368,14 @@ export class Chat {
 
   canSendNow(text: string) {
     // Commands only work at the start of a turn. Snapshots and /ask also show "Working" without an active prompt.
-    return this.state.isPrompting && this.state.canSteer && !this.stopped && !text.startsWith("!") && !/^\/\S+(\s|$)/.test(text);
+    return this.state.isPrompting && this.state.canSteer && !this.stopped && !text.startsWith("!") && !SLASH_COMMAND.test(text);
   }
 
-  send(text: string, queueOnly = false) {
-    const steer = !queueOnly && this.canSendNow(text) && readSettings().followUp === "steer";
-    this.set({ queue: [...this.state.queue, { text, delivery: steer ? "steer" : "next" }] });
-    if (this.state.connection === "failed" && !isForAnother(text)) this.start(this.state.profile);
+  send(text: string, queueOnly = false, agentCommand = false) {
+    // A follow-up must not overtake a queued command at the next tool boundary.
+    const steer = !queueOnly && this.canSendNow(text) && !this.state.queue.some((entry) => SLASH_COMMAND.test(entry.text)) && readSettings().followUp === "steer";
+    this.set({ queue: [...this.state.queue, { text, delivery: steer ? "steer" : "next", agentCommand }] });
+    if (this.state.connection === "failed" && (agentCommand || !isForAnother(text))) this.start(this.state.profile);
     else this.sendQueued();
   }
 
@@ -383,7 +390,7 @@ export class Chat {
     if (this.finished.length > 0 && opened.name === profile.name && connection !== "opening") return this.takeReports();
     const first = queue[0];
     if (!first) return;
-    if (isForAnother(first.text)) {
+    if (!first.agentCommand && isForAnother(first.text)) {
       this.set({ queue: queue.slice(1) });
       this.turn = (first.text.startsWith("!") ? this.runShell(first.text.slice(1).trim()) : this.askAnother(first.text)).then(() => this.sendQueued());
       return;
@@ -397,15 +404,15 @@ export class Chat {
       this.turn = this.showCommand(first.text.trim()).then(() => this.sendQueued());
       return;
     }
-    const nextOther = queue.findIndex(({ text }) => isForAnother(text) || isSessionCommand(profile.agent, text));
-    const count = first.delivery === "now" ? 1 : nextOther === -1 ? queue.length : nextOther;
+    const nextOther = queue.findIndex(({ text }) => isForAnother(text) || SLASH_COMMAND.test(text));
+    const count = first.delivery === "now" || nextOther === 0 ? 1 : nextOther === -1 ? queue.length : nextOther;
     this.set({ queue: queue.slice(count) });
     const messages = queue.slice(0, count).map(({ text }) => text);
-    this.mayDelegate = messages.some((text) => DELEGATE.test(text));
+    this.mayDelegate = !first.agentCommand && messages.some((text) => DELEGATE.test(text));
     const { cwd } = this.conversation;
-    this.skillsOfTask = messages.filter((text) => DELEGATE.test(text)).flatMap((text) => mentionedSkills(cwd, text));
+    this.skillsOfTask = this.mayDelegate ? messages.filter((text) => DELEGATE.test(text)).flatMap((text) => mentionedSkills(cwd, text)) : [];
     const prompt = messages.map((text) => {
-      const [command, name, model, task] = text.match(DELEGATE) ?? [];
+      const [command, name, model, task] = this.mayDelegate ? text.match(DELEGATE) ?? [] : [];
       if (!command) return withSkills(text, mentionedSkills(cwd, text));
       return `Hand this to ${name} with the delegate tool of fes${model ? `, with the model ${model}` : ""}.${this.skillsOfTask.length > 0 ? " It gets the skills that are named in it." : ""} Add what it has to know from our conversation: ${task}`;
     });
@@ -462,7 +469,7 @@ export class Chat {
       if (!this.stopped) {
         this.asking = reader;
         const history = db.query<Message, [number, number]>("SELECT * FROM messages WHERE conversation_id = ? AND id < ? ORDER BY id").all(this.conversation.id, promptId);
-        const message = withHistory(history, `${ASKED}\n\n${withSkills(question!, mentionedSkills(this.conversation.cwd, question!))}`);
+        const message = withHistory(history, `${ASKED}\n\n${withSkills(question!, mentionedSkills(this.conversation.cwd, question!))}`, (text) => this.notice(text));
         const images = imagesIn(message);
         if (images.length > 0 && !reader.capabilities?.promptCapabilities?.image) this.notice(`${nameOf(profile.name)} cannot see images.`);
         const { stopReason } = await reader.agent.request(methods.agent.session.prompt, { sessionId: reader.sessionId, prompt: [{ type: "text", text: message }, ...images] });
@@ -803,8 +810,9 @@ export class Chat {
       // Also what the agent has written so far of a reply that is not done.
       this.write();
       const history = db.query<Message, [number]>("SELECT * FROM messages WHERE conversation_id = ? ORDER BY id").all(this.conversation.id);
-      const message = withHistory(history, `${ASKED_ASIDE}\n\n${withSkills(question, mentionedSkills(this.conversation.cwd, question))}`);
-      await agent.request(methods.agent.session.prompt, { sessionId, prompt: [{ type: "text", text: message }, ...imagesIn(message)] });
+      const message = withHistory(history, `${ASKED_ASIDE}\n\n${withSkills(question, mentionedSkills(this.conversation.cwd, question))}`, (text) => this.notice(text));
+      const { stopReason } = await agent.request(methods.agent.session.prompt, { sessionId, prompt: [{ type: "text", text: message }, ...imagesIn(message)] });
+      if (this.aside === reader && stopReason === "cancelled" && !this.state.aside?.answer) throw new Error("The agent cancelled this read-only request.");
     } finally {
       // The answer does not wait for its end, but leaving Fes does.
       const closing = close();
@@ -984,9 +992,9 @@ export class Chat {
       .query<Message, [number, number, number]>("SELECT * FROM messages WHERE conversation_id = ? AND id > ? AND id < ? ORDER BY id")
       .all(this.conversation.id, seen, promptId);
     // Agents only recognize a command at the very start of a message, so the history waits for the next one.
-    const handsOver = unseen.length > 0 && !/^\/\S+(\s|$)/.test(text);
+    const handsOver = unseen.length > 0 && !SLASH_COMMAND.test(text);
     if (handsOver && !text.startsWith(REPORTED) && unseen.some(({ kind }) => kind === "text" || kind === "tool")) this.notice(`${nameOf(profile.name)} caught up on the conversation`);
-    const message = handsOver ? withHistory(unseen, text) : text;
+    const message = handsOver ? withHistory(unseen, text, (warning) => this.notice(warning)) : text;
     const images = imagesIn(message);
     if (images.length > 0 && !this.connection!.capabilities?.promptCapabilities?.image) this.notice(`${nameOf(profile.name)} cannot see images.`);
 
@@ -996,7 +1004,8 @@ export class Chat {
     });
     this.set({ isPrompting: true });
     const { stopReason } = await reply.finally(() => this.set({ isPrompting: false }));
-    this.agentIsUpToDate = handsOver || unseen.length === 0;
+    // A partial reply can be saved even if the agent discarded the interrupted handoff.
+    this.agentIsUpToDate = unseen.length === 0 || (handsOver && stopReason !== "cancelled" && !this.stopped);
     if (stopReason === "max_tokens" || stopReason === "max_turn_requests") this.notice("The agent reached its limit for one reply.");
     if (stopReason === "refusal") this.notice("The agent declined to continue.");
   }
@@ -1017,12 +1026,19 @@ export class Chat {
 
   recallQueued(draft: string) {
     const { queue } = this.state;
+    // Editing across a slash boundary would turn later messages into arguments.
+    const command = queue.findLastIndex(({ text }) => SLASH_COMMAND.test(text));
+    if (command === queue.length - 1 && command >= 0) {
+      if (draft) return;
+      this.removeQueued(command);
+      return queue[command];
+    }
     // A shell command must never absorb the draft or another message as shell input.
     const recall = ({ text }: { text: string }) => !text.startsWith("!") || (!draft && queue.length === 1);
-    const messages = queue.filter(recall);
+    const messages = queue.slice(command + 1).filter(recall);
     if (!messages.length) return;
-    this.set({ queue: queue.filter((entry) => !recall(entry)) });
-    return [...messages.map(({ text }) => text), draft].filter(Boolean).join("\n");
+    this.set({ queue: queue.filter((entry, index) => index <= command || !recall(entry)) });
+    return { text: [...messages.map(({ text }) => text), draft].filter(Boolean).join("\n"), agentCommand: false };
   }
 
   stop() {
@@ -1231,6 +1247,8 @@ export class Chat {
   }
 
   private receive(update: SessionUpdate, author = this.state.opened.name) {
+    // A panel owns the entire reply, including tool events received while cancellation is pending.
+    if (this.commandReply && (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update" || update.sessionUpdate === "agent_thought_chunk" || update.sessionUpdate === "plan")) return;
     switch (update.sessionUpdate) {
       case "session_info_update": {
         // A late form answer can start a Codex turn outside session/prompt. ACP v1 only reports it in threadStatus.
@@ -1316,7 +1334,7 @@ export class Chat {
     this.connection = undefined;
     this.ownTurn = undefined;
     // A delegated task goes on, so its question stays.
-    this.set({ connection: "failed", requests: this.state.requests.filter(isOfTask), options: [], tasks: this.state.tasks.filter(({ isDelegated }) => isDelegated) });
+    this.set({ connection: "failed", requests: this.state.requests.filter(isOfTask), options: [], commands: [], tasks: this.state.tasks.filter(({ isDelegated }) => isDelegated) });
     this.switching = this.switching.then(() => broken?.close());
 
     if ((error as { code?: number }).code === QUOTA_EXCEEDED && listProfiles().length > 1) {

@@ -225,16 +225,17 @@ async function startFes(options: { continue?: boolean; profile?: string } = {}) 
   const conversation = options.continue ? listRecentConversations(cwd)[0]! : createConversation(cwd, options.profile ?? "claude");
   isWaitDue = true;
   let closing: Promise<void> | undefined;
-  const tui = await testRender(<ThemeProvider><App initial={new Chat(conversation)} onExit={(chat) => (closing = chat.close())} /></ThemeProvider>, { width: 100, height: 40, kittyKeyboard: true, exitOnCtrlC: false, autoFocus: false });
+  const chat = new Chat(conversation);
+  const tui = await testRender(<ThemeProvider><App initial={chat} onExit={(chat) => (closing = chat.close())} /></ThemeProvider>, { width: 100, height: 40, kittyKeyboard: true, exitOnCtrlC: false, autoFocus: false });
 
   // The app updates on its own while an agent answers, which React reports as a mistake in test mode.
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false;
 
-  const waitFor = async (text: string, isGone = false) => {
+  const waitFor = async (text: string | RegExp, isGone = false) => {
     for (let waited = 0; ; waited += 50) {
       await tui.renderOnce();
       const frame = tui.captureCharFrame();
-      if (frame.includes(text) !== isGone) return frame;
+      if ((typeof text === "string" ? frame.includes(text) : text.test(frame)) !== isGone) return frame;
       if (waited > 15_000) throw new Error(`Waited for ${isGone ? "no " : ""}"${text}" in:\n${frame}`);
       await Bun.sleep(50);
     }
@@ -285,7 +286,7 @@ async function startFes(options: { continue?: boolean; profile?: string } = {}) 
     closeOpenChat = undefined;
   };
   await waitFor("Opening", true);
-  return { tui, waitFor, type, ask, use, goBack, exit: closeOpenChat };
+  return { chat, tui, waitFor, type, ask, use, goBack, exit: closeOpenChat };
 }
 
 beforeAll(async () => {
@@ -329,14 +330,33 @@ beforeAll(async () => {
   const models = { m1: { name: "Mock One" } };
   const provider = { mock: { npm: "@ai-sdk/openai-compatible", name: "Mock", options: { baseURL: `${api.url.origin}/v1`, apiKey: "key-opencode" }, models } };
   writeFileSync(join(homes.opencode, "opencode.json"), JSON.stringify({ provider, model: "mock/m1" }));
-  if (installedAgy && !isWindows) {
+  if (installedAgy && isWindows) {
+    // agy reads its login from USERPROFILE on Windows. Only the test process may see the fake account.
+    mkdirSync(homes.antigravity, { recursive: true });
+    writeFileSync(join(bin, "agy.cmd"), `@echo off
+set "HOME=${homes.antigravity}"
+set "USERPROFILE=${homes.antigravity}"
+set "LOCALAPPDATA=${homes.antigravity}"
+set "APPDATA=${homes.antigravity}"
+set "GEMINI_API_KEY=key-antigravity"
+set "GOOGLE_GEMINI_BASE_URL=${api.url.origin}"
+set "NO_PROXY=localhost,127.0.0.1"
+"${installedAgy}" %* --disable-telemetry
+`);
+    expect(Bun.which("agy")).toBe(join(bin, "agy.cmd"));
+  } else if (installedAgy) {
     // It only knows the user's home folder, so it gets another one than the rest of the test.
     const env = `HOME="${homes.antigravity}" GEMINI_API_KEY=key-antigravity GOOGLE_GEMINI_BASE_URL="${api.url.origin}" NO_PROXY=localhost`;
     writeFileSync(join(bin, "agy"), `#!/bin/sh\n${env} exec "${installedAgy}" "$@"\n`, { mode: 0o755 });
   }
 });
 
-afterEach(() => closeOpenChat?.());
+afterEach(async () => {
+  // Simulated account failures belong to one conversation, even when the test exits early.
+  rejectEncryptedFor = "";
+  limitedKey = "";
+  await closeOpenChat?.();
+});
 afterAll(async () => {
   api.stop(true);
   // Windows does not delete a file that is open, and an agent that just ended can hold one for a moment. Bun gives up at
@@ -391,12 +411,36 @@ test("the conversation survives account and agent switches", async () => {
   expect(requests.at(-1)!.body.split("fourth question")).toHaveLength(2);
 }, 60_000);
 
+for (const outcome of ["cancelled", "error"] as const) {
+  test(`a handoff interrupted by ${outcome} stays unseen until the next successful prompt`, async () => {
+    const { chat, use, ask } = await startFes({ profile: "codex" });
+    await ask("keep the LIME constraint");
+    await use("claude");
+    const request = spyOn(chat["connection"]!.agent, "request");
+    try {
+      if (outcome === "error") request.mockRejectedValueOnce(new Error("test handoff failed"));
+      else request.mockImplementationOnce(async () => {
+        chat["receive"]({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "partial reply" } });
+        return { stopReason: "cancelled" };
+      });
+      chat.send("first attempt");
+      await chat["turn"];
+      expect(chat["storedSession"](chat.state.profile)?.seen_message_id).toBe(0);
+    } finally {
+      request.mockRestore();
+    }
+    await ask("second attempt");
+    expect(requests.at(-1)!.body).toMatch(/LIME constraint[^]*first attempt[^]*second attempt/);
+    expect(chat["storedSession"](chat.state.profile)!.seen_message_id).toBeGreaterThan(0);
+  }, 60_000);
+}
+
 test("tab twice opens the list of agents, and a message waits for the chosen one", async () => {
   const fes = await startFes();
   const { mockInput } = fes.tui;
   mockInput.pressTab();
   await fes.waitFor("Press tab again");
-  expect(fes.tui.captureCharFrame()).toContain("⬢ claude");
+  expect(fes.tui.captureCharFrame()).toContain("claude ·");
   mockInput.pressTab();
   await fes.waitFor("+ codex account");
   mockInput.pressEscape();
@@ -552,6 +596,99 @@ test.each([
   expect(listPrompts(cwd)).toEqual(prompts);
 }, 60_000);
 
+test("a failed command and cancelled compaction stay out of the conversation on resume", async () => {
+  const { listPrompts } = await import("../src/db.ts");
+  const { chat, tui, ask, waitFor, exit } = await startFes();
+  await ask("before the failed command");
+  const prompts = listPrompts(cwd);
+  const request = spyOn(chat["connection"]!.agent, "request");
+  try {
+    tui.resize(48, 22);
+    request.mockRejectedValueOnce(new Error("usage unavailable"));
+    chat.send("/usage");
+    await waitFor("usage unavailable");
+    tui.mockInput.pressEscape();
+    await waitFor("usage unavailable", true);
+    request.mockResolvedValueOnce({ stopReason: "cancelled" });
+    chat.send("/compact");
+    await chat["turn"];
+    expect(await waitFor("Stopped")).not.toContain("Conversation compacted");
+  } finally {
+    request.mockRestore();
+  }
+  await exit();
+  const resumed = await startFes({ continue: true });
+  expect(await resumed.waitFor("before the failed command")).not.toMatch(/usage unavailable|\/usage|\/compact/);
+  expect(listPrompts(cwd)).toEqual(prompts);
+}, 30_000);
+
+test("closing an active command keeps late tool and text updates out of the conversation", async () => {
+  const { chat, ask, waitFor } = await startFes({ profile: "codex" });
+  await ask("before the panel");
+  chat.send("/status");
+  expect(chat.state.aside?.isCommand).toBe(true);
+  chat.closeAside();
+  chat["receive"]({ sessionUpdate: "tool_call", toolCallId: "late", title: "late tool" });
+  chat["receive"]({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "late text" } });
+  expect(chat.state.parts.some(({ text }) => text.includes("late"))).toBe(false);
+  await waitFor("esc to stop", true);
+  await ask("after the panel");
+  expect(requests.at(-1)!.body).not.toMatch(/late tool|late text/);
+}, 30_000);
+
+test("a refreshed command list replaces old commands and supplies argument hints", async () => {
+  const { chat, tui, waitFor, ask } = await startFes();
+  await ask("load the initial commands");
+  await tui.mockInput.typeText("/futu");
+  chat["receive"]({ sessionUpdate: "available_commands_update", availableCommands: [{ name: "future", description: "New action", input: { hint: "target" } }] });
+  await waitFor("claude · New action");
+  tui.mockInput.pressTab();
+  await waitFor("/future target");
+  chat["receive"]({ sessionUpdate: "available_commands_update", availableCommands: [] });
+  await waitFor("/future target", true);
+}, 30_000);
+
+test("agent commands remain accessible beside local commands and skills in a narrow terminal", async () => {
+  const { chat, tui, waitFor, ask } = await startFes();
+  await ask("load commands");
+  tui.resize(48, 22);
+  const commands = ["config", "permissions", "help", "tailor"];
+  chat["receive"]({ sessionUpdate: "available_commands_update", availableCommands: commands.map((name) => ({ name, description: "Agent action" })) });
+  const send = spyOn(chat, "send").mockImplementation(() => {});
+  try {
+    for (const name of commands) {
+      await tui.mockInput.typeText(`/${name}`);
+      const frame = await waitFor("claude · Agent action");
+      expect(frame).toContain(name === "tailor" ? "claude@tailor" : "Fes ·");
+      if (name !== "tailor") tui.mockInput.pressArrow("down");
+      tui.mockInput.pressEnter();
+      await waitFor("claude · Agent action", true);
+      expect(send).toHaveBeenLastCalledWith(`/${name}`, false, true);
+    }
+  } finally {
+    send.mockRestore();
+  }
+}, 30_000);
+
+test("Tab keeps the selected agent command separate from the Fes command", async () => {
+  const { Chat } = await import("../src/chat.ts");
+  const send = spyOn(Chat.prototype, "send").mockImplementation(() => {});
+  try {
+    const { tui, waitFor, type } = await startFes();
+    await tui.mockInput.typeText("/model");
+    expect(await waitFor("claude ·")).toContain("Fes · Choose the model");
+    tui.mockInput.pressArrow("down");
+    tui.mockInput.pressTab();
+    await waitFor("Fes · Choose the model", true);
+    await type("example");
+    expect(send).toHaveBeenCalledWith("/model example", false, true);
+    await type("/model ");
+    expect(send).toHaveBeenCalledTimes(1);
+  } finally {
+    send.mockRestore();
+  }
+}, 60_000);
+
 test("logout asks about the active account and defaults to cancel", async () => {
   const { Chat } = await import("../src/chat.ts");
   const logout = spyOn(Chat.prototype, "logout").mockImplementation(() => {});
@@ -623,7 +760,7 @@ test.skipIf(!hasOpenCode)("opencode joins the same conversation", async () => {
   expect(requests.at(-1)!.body).not.toMatch(/which word|thanks/);
 }, 60_000);
 
-test.skipIf(!installedAgy || isWindows)("antigravity asks for its login and joins the same conversation", async () => {
+test.skipIf(!installedAgy)("antigravity asks for its login and joins the same conversation", async () => {
   const fes = await startFes();
   await fes.ask("the secret word is TEAL-HARE");
   await fes.type("/use antigravity");
@@ -785,12 +922,13 @@ test("an agent is renamed and deleted in the list", async () => {
   expect(await waitFor("⬢ bob")).toMatch(/→ ⬢ bob +codex/);
   tui.mockInput.pressEscape();
   const frame = await waitFor("ctrl+r to rename", true);
-  // In the header, above the reply and below the input.
-  expect(frame.match(/bob/g)!.length).toBe(3);
+  // The header names the account. The status line below the input only shows its model.
+  expect(frame).toContain("bob ·");
+  expect(frame).toContain("⬢ bob");
   expect(frame).not.toContain("⬢ codex");
 
   await type("/use claude");
-  await waitFor("⬢ claude ");
+  await waitFor("claude ·");
   await type("/ask bob WHO are you");
   await waitFor("→ /ask bob");
   await waitFor(`reply ${requests.length + 1}`);
@@ -955,12 +1093,37 @@ test("the keys of Claude Code do the same here", async () => {
   await exit!();
 }, 60_000);
 
+test.skipIf(!isWindows)("Codex uses MXC for shell commands on compatible Windows hosts without editing the profile", async () => {
+  const config = join(homes.codex, "config.toml");
+  const original = readFileSync(config, "utf8");
+  const settings = `sandbox_mode = "workspace-write"\n${original}\n[windows]\nsandbox = "unelevated"\n`;
+  writeFileSync(config, settings);
+  try {
+    const { type, waitFor } = await startFes({ profile: "codex" });
+    const logs = () => [...new Bun.Glob(".sandbox/*.log").scanSync({ cwd: homes.codex, absolute: true, dot: true })].map((path) => readFileSync(path, "utf8")).join("\n");
+    const before = logs();
+    if (!before.includes("MXC availability: true")) return;
+    expect(existsSync(join(root, "adapters/codex-mxc.cmd"))).toBe(true);
+    await type("CODEX-LIVE please");
+    await waitFor("FIRST-LINE");
+    await waitFor("esc to stop", true);
+    const log = logs().slice(before.length);
+    expect(log).toMatch(/MXC .*phase=finished outcome=Exited\(0\)/);
+    expect(log).not.toContain("codex-windows-sandbox-setup.exe");
+    expect(readFileSync(config, "utf8")).toBe(settings);
+  } finally {
+    writeFileSync(config, original);
+  }
+}, 60_000);
+
 test("codex shows the output of a command while it runs", async () => {
   const { tui, waitFor, type } = await startFes({ profile: "codex" });
   await type("CODEX-LIVE please");
-  await waitFor("Allow this?");
-  await Bun.sleep(600);
-  tui.mockInput.pressKey("1");
+  // With a working native sandbox Codex can run echo without an escalation.
+  if ((await waitFor(/Allow this\?|⎿ FIRST-LINE/)).includes("Allow this?")) {
+    await Bun.sleep(600);
+    tui.mockInput.pressKey("1");
+  }
   const frame = await waitFor("⎿ FIRST-LINE");
   expect(frame).toMatch(/⎿ FIRST-LINE +\n +Running… \d+s/);
   await waitFor("esc to stop", true);
@@ -1007,9 +1170,10 @@ test("a running command of claude moves to the background", async () => {
 test("a command that codex leaves running is in the list", async () => {
   const { tui, waitFor, type } = await startFes({ profile: "codex" });
   await type("CODEX-LIVE LEAVE-IT please");
-  await waitFor("Allow this?");
-  await Bun.sleep(600);
-  tui.mockInput.pressKey("1");
+  if ((await waitFor(/Allow this\?|codex in the background/)).includes("Allow this?")) {
+    await Bun.sleep(600);
+    tui.mockInput.pressKey("1");
+  }
   await waitFor("codex in the background");
   expect(await waitFor("esc to stop", true)).toContain("· echo FIRST-LINE");
   tui.mockInput.pressArrow("down");
@@ -1417,6 +1581,19 @@ test("esc twice goes back to a message, with the code, and the agent forgets the
   expect(again.tui.captureCharFrame()).not.toContain("could not reopen");
 }, 60_000);
 
+test("an unknown slash command separates waiting messages", async () => {
+  const { listPrompts } = await import("../src/db.ts");
+  const { type, waitFor } = await startFes();
+  await type("SLOW-REPLY please");
+  await waitFor("The first ha");
+  await type("before PEAR");
+  await type("/future FRUIT");
+  await type("after PLUM");
+  await waitFor("→ after PLUM (next)");
+  await waitFor("esc to stop", true);
+  expect(listPrompts(cwd).slice(0, 3)).toEqual(["after PLUM", "/future FRUIT", "before PEAR"]);
+}, 60_000);
+
 test("a message sent while an agent works steers it, or waits when the user prefers that", async () => {
   await $`git init -q ${cwd}`.quiet();
   const { tui, waitFor, type, goBack, use } = await startFes();
@@ -1620,9 +1797,15 @@ test("a quick question is answered during the work and stays out of the conversa
 
   for (const name of ["codex", ...(hasOpenCode ? ["opencode"] : [])]) {
     await use(name);
+    await type("/btw recall the secret word");
+    expect(await waitFor("enter or esc to close")).toMatch(/recall the secret word[^]*reply \d+/);
+    tui.mockInput.pressEscape();
+    await waitFor("recall the secret word", true);
     await type("/btw CODEX-WRITE please");
     await waitFor(`${name} is answering…`);
-    expect(await waitFor("enter or esc to close")).toMatch(/CODEX-WRITE please[^]*reply \d+/);
+    // Codex may end the entire prompt when the read-only session declines the write.
+    const frame = await waitFor("enter or esc to close");
+    expect(frame).toMatch(name === "codex" ? /CODEX-WRITE please[^]*(reply \d+|The agent cancelled this read-only request\.)/ : /CODEX-WRITE please[^]*reply \d+/);
     expect(requests.at(-1)!.body).toContain("PINK-HARE");
     expect(existsSync(join(cwd, "note.txt"))).toBe(false);
     tui.mockInput.pressKey(" ");
@@ -1705,6 +1888,8 @@ test("a conversation of another project opens only from the list of all projects
 
   const { tui, waitFor, type, ask } = await startFes();
   await ask("HERE question");
+  // A Windows temp path can otherwise truncate the folder names this test checks.
+  tui.resize(100 + Bun.stringWidth(root), 40);
   await type("/resume");
   expect(await waitFor("ctrl+a all projects")).not.toContain("ELSEWHERE");
   tui.mockInput.pressKey("a", { ctrl: true });
@@ -1794,7 +1979,7 @@ async function reportRead(waitFor: (text: string) => Promise<string>) {
 test("a task goes to another agent and the user goes on meanwhile", async () => {
   await $`git init -q ${cwd}`.quiet();
   const { db } = await import("../src/db.ts");
-  const { tui, waitFor, type, ask, goBack } = await startFes();
+  const { chat, tui, waitFor, type, ask, goBack } = await startFes();
   await ask("the secret word is GRAY-HERON");
   await type("/delegate codex CODEX-WRITE a note");
   await waitFor("codex in the background");
@@ -1833,16 +2018,18 @@ test("a task goes to another agent and the user goes on meanwhile", async () => 
   await waitFor("CREATE-OTHER", true);
   await waitFor("Opening", true);
   expect(existsSync(join(cwd, "other.txt"))).toBe(false);
-  expect(db.query("SELECT 1 FROM messages WHERE kind = 'background'").get()).toBeNull();
+  // Rewinding this conversation leaves background work from earlier conversations intact.
+  expect(db.query("SELECT 1 FROM messages WHERE conversation_id = ? AND kind = 'background'").get(chat.conversation.id)).toBeNull();
 }, 60_000);
 
 test("a delegated task asks for itself, runs on the chosen model and can be stopped", async () => {
-  const { tui, waitFor, type, ask } = await startFes();
+  const { chat, tui, waitFor, type, ask } = await startFes();
   delegateGate.resolve();
   await type("/delegate claude-2 CREATE-FILE please");
   let frame = await waitFor("Allow this for claude-2?");
   expect(frame).toContain("esc to stop claude-2");
-  await waitFor("esc to stop", true);
+  // The delegate's permission prompt keeps its own "esc to stop" hint after the foreground turn.
+  await chat["turn"];
   // Esc is for the one who asks and not for the opened agent.
   tui.mockInput.pressEscape();
   await waitFor("The user stopped claude-2: CREATE-FILE please");
@@ -2000,18 +2187,20 @@ test("a turn that claude starts by itself can be stopped, and is taken back duri
   await waitFor("codex is answering");
   // Stands in for what claude changes meanwhile.
   await waitFor("in the background", true);
-  writeFileSync(join(cwd, "note.txt"), "by claude\n");
+  // Earlier tasks can leave note.txt behind. Rewinding a new file must remove it.
+  const backgroundFile = join(cwd, "background-during-ask.txt");
+  writeFileSync(backgroundFile, "by claude\n");
   await waitFor("codex is answering", true);
   await waitFor("esc to stop", true);
   await goBack(0, "Conversation and code");
   await waitFor("⬢ codex", true);
-  expect(existsSync(join(cwd, "note.txt"))).toBe(false);
+  expect(existsSync(backgroundFile)).toBe(false);
 }, 60_000);
 
 test("codex hands a task to claude", () => delegates("codex", "claude"), 60_000);
 test.skipIf(!hasOpenCode)("opencode hands a task to claude", () => delegates("opencode", "claude"), 60_000);
-test.skipIf(!installedAgy || isWindows)("antigravity hands a task to codex", () => delegates("antigravity", "codex"), 60_000);
-test.skipIf(!installedAgy || isWindows)("claude hands a task to antigravity", () => delegates("claude", "antigravity"), 60_000);
+test.skipIf(!installedAgy)("antigravity hands a task to codex", () => delegates("antigravity", "codex"), 60_000);
+test.skipIf(!installedAgy)("claude hands a task to antigravity", () => delegates("claude", "antigravity"), 60_000);
 
 async function delegates(from: string, to: string) {
   const cache = join(homes.antigravity, ".gemini/antigravity-cli/cache");
@@ -2134,9 +2323,11 @@ test("skills are named anywhere in a message", async () => {
   await waitFor("→ claude@chest  Makes it");
   tui.mockInput.pressEnter();
   await waitFor("→ use claude@chest");
-  await tui.mockInput.typeText("and codex@");
+  // Installed Codex versions can add system skills that sort before imagegen.
+  await tui.mockInput.typeText("and codex@ima");
   const frame = await waitFor("→ codex@imagegen");
-  expect(frame).not.toContain("kiln ");
+  // A recent conversation above the menu can mention kiln in its title.
+  expect(frame).not.toMatch(/claude@kiln +Makes it/);
   tui.mockInput.pressTab();
   await waitFor("→ use claude@chest and codex@imagegen");
   const accents = tui.captureSpans().lines.flatMap(({ spans }) => spans).filter(({ text }) => /^(claude@chest|codex@imagegen)$/.test(text.trim()));
@@ -2220,7 +2411,7 @@ test("a delegated task goes on with a skill that is allowed later", async () => 
 
 test("claude gets a skill of codex", () => getsSkill("claude", "anvil", "codex"), 60_000);
 test.skipIf(!hasOpenCode)("opencode gets a skill", () => getsSkill("opencode"), 60_000);
-test.skipIf(!installedAgy || isWindows)("antigravity gets a skill", () => getsSkill("antigravity"), 60_000);
+test.skipIf(!installedAgy)("antigravity gets a skill", () => getsSkill("antigravity"), 60_000);
 
 async function getsSkill(profile: string, skill = "kiln", from = "claude") {
   syncSkills();
