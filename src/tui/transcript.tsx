@@ -20,7 +20,7 @@ const duration = (ms: number) => {
   const seconds = Math.floor(ms / 1000);
   return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
 };
-export const durationSince = (start: number) => duration(Date.now() - start);
+export const durationSince = (start: number, end = Date.now()) => duration(end - start);
 
 // Under a command that runs, with its last lines where the agent sends them before the end, which Claude does not.
 function Running({ startedAt, timeout, lines, canMove }: { startedAt: number; timeout?: number; lines: string[]; canMove: boolean }) {
@@ -67,7 +67,8 @@ export function Diff({ change, maxLines = Infinity }: { change: FileChange; maxL
   );
 }
 
-function Tool({ part, cwd, showDetails }: { part: Part; cwd: string; showDetails: boolean }) {
+// The lines that open with a click cannot be selected, because a selection is copied and would replace the clipboard.
+function Tool({ part, cwd, showDetails, onToggle }: { part: Part; cwd: string; showDetails: boolean; onToggle: () => void }) {
   const { color } = useTheme();
   const mark = part.status === "failed" ? "✗" : part.status === "stopped" ? "■" : part.status === "running" ? "◌" : "·";
   // What a command is for says more than the command while the user waits for it.
@@ -81,7 +82,7 @@ function Tool({ part, cwd, showDetails }: { part: Part; cwd: string; showDetails
           const lines = hunksOf(change).flatMap((hunk) => hunk.lines);
           return (
             <box key={index} flexDirection="column" border borderColor={color.border} paddingX={1} flexShrink={0}>
-              <text fg={part.status === "running" ? color.text : color.muted} wrapMode="none" truncate>
+              <text fg={part.status === "running" ? color.text : color.muted} wrapMode="none" truncate selectable={false} {...onClick(onToggle)}>
                 {part.status === "failed" && <span fg={color.accent}>✗ </span>}
                 {shorten(change.path, cwd)}
                 <span fg={color.added}> +{lines.filter((line) => line.startsWith("+")).length}</span>
@@ -92,7 +93,7 @@ function Tool({ part, cwd, showDetails }: { part: Part; cwd: string; showDetails
           );
         })
       ) : (
-        <text fg={part.status === "failed" ? color.accent : part.status === "running" ? color.text : color.faint} wrapMode="none" truncate paddingLeft={2}>
+        <text fg={part.status === "failed" ? color.accent : part.status === "running" ? color.text : color.faint} wrapMode="none" truncate paddingLeft={2} selectable={false} {...onClick(onToggle)}>
           {mark} {command ? part.description : shorten(part.text, cwd).replaceAll("\n", " ")}
         </text>
       )}
@@ -150,6 +151,8 @@ export const TranscriptPart = memo(function TranscriptPart({
   cwd,
   showDetails,
   folded,
+  start,
+  onToggle,
   isStreaming,
   onExpand,
 }: {
@@ -160,6 +163,9 @@ export const TranscriptPart = memo(function TranscriptPart({
   cwd: string;
   showDetails: boolean;
   folded: string | undefined;
+  // The part that opens and closes with a click, which for tools in a row is the first of them.
+  start: string;
+  onToggle: (start: string) => void;
   isStreaming: boolean;
   onExpand?: (source: string | Uint8Array) => void;
 }) {
@@ -184,11 +190,13 @@ export const TranscriptPart = memo(function TranscriptPart({
           <strong>{command}</strong>
         </text>
         {output.length > 0 && (
-          <box border={["left"]} borderColor={color.border} paddingLeft={1} flexShrink={0}>
-            <text fg={color.muted}>
-              {hidden > 0 && <span fg={color.faint}>{`${hidden} earlier lines (ctrl+o)\n`}</span>}
-              {output.slice(hidden).join("\n")}
-            </text>
+          <box flexDirection="column" border={["left"]} borderColor={color.border} paddingLeft={1} flexShrink={0}>
+            {output.length > DETAIL_LINES && (
+              <text fg={color.faint} selectable={false} {...onClick(() => onToggle(start))}>
+                {hidden > 0 ? `▸ ${hidden} earlier lines (ctrl+o)` : "▾ all lines (ctrl+o)"}
+              </text>
+            )}
+            <text fg={color.muted}>{output.slice(hidden).join("\n")}</text>
           </box>
         )}
       </box>
@@ -224,12 +232,13 @@ export const TranscriptPart = memo(function TranscriptPart({
           {previous?.author === "user" && previous.text.startsWith("/ask ") && " · asked"}
         </text>
       )}
-      {folded ? (
-        <text fg={color.faint} paddingLeft={2}>
-          {folded} (ctrl+o)
+      {folded && (
+        <text fg={color.faint} paddingLeft={2} selectable={false} {...onClick(() => onToggle(start))}>
+          {showDetails ? "▾" : "▸"} {folded} (ctrl+o)
         </text>
-      ) : part.kind === "tool" ? (
-        <Tool part={part} cwd={cwd} showDetails={showDetails} />
+      )}
+      {part.kind === "tool" ? (
+        (!folded || showDetails) && <Tool part={part} cwd={cwd} showDetails={showDetails} onToggle={() => onToggle(start)} />
       ) : part.text ? (
         // The mark shows where a message starts, because its paragraphs look like those of the one before it.
         <box flexDirection="row" flexShrink={0}>

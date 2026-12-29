@@ -125,16 +125,23 @@ const api = Bun.serve({
       const last = JSON.stringify(body.messages.findLast((message: { role: string }) => message.role === "user")).split("</conversation_history>").at(-1)!;
       const delegated = delegateCall(body.messages.findLast((message: { role: string }) => message.role === "user"));
       const skill = skillCall(body.messages.findLast((message: { role: string }) => message.role === "user"));
-      const tool = last.includes("tool_result") ? undefined : delegated ? { name: "mcp__fes__delegate", input: delegated } : skill ? { name: "mcp__fes__skill", input: skill } : Object.entries(CLAUDE_TOOLS).find(([word]) => last.includes(word))?.[1];
+      const previewTask = key === "key-claude-2" && last.includes("LIVE-NOTE") && !last.includes("tool_result");
+      const tool = previewTask ? { name: "Write", input: { file_path: join(cwd, "live-note.txt"), content: "hi\n" } } : last.includes("tool_result") ? undefined : delegated ? { name: "mcp__fes__delegate", input: delegated } : skill ? { name: "mcp__fes__skill", input: skill } : Object.entries(CLAUDE_TOOLS).find(([word]) => last.includes(word))?.[1];
       const message = { id: `msg_${requests.length}`, type: "message", role: "assistant", model: body.model, usage: { input_tokens: 1, output_tokens: 1 } };
       if (last.includes("SLOW-REPLY")) return slowReply(message);
       const text = last.includes("CODE-REPLY") ? "Run this:\n\n```sh\nbun install\nbun test\n```\n\n1. Then:\n   ```py\n   if x:\n       y()\n   ```" : reply;
       if (!body.stream) return Response.json({ ...message, content: [{ type: "text", text: reply }], stop_reason: "end_turn", stop_sequence: null });
+      const index = previewTask ? 1 : 0;
       return sse([
         { type: "message_start", message: { ...message, content: [], stop_reason: null, stop_sequence: null } },
-        { type: "content_block_start", index: 0, content_block: tool ? { type: "tool_use", id: `toolu_${requests.length}`, name: tool.name, input: {} } : { type: "text", text: "" } },
-        { type: "content_block_delta", index: 0, delta: tool ? { type: "input_json_delta", partial_json: JSON.stringify(tool.input) } : { type: "text_delta", text } },
-        { type: "content_block_stop", index: 0 },
+        ...(previewTask ? [
+          { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+          { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "Writing the note now" } },
+          { type: "content_block_stop", index: 0 },
+        ] : []),
+        { type: "content_block_start", index, content_block: tool ? { type: "tool_use", id: `toolu_${requests.length}`, name: tool.name, input: {} } : { type: "text", text: "" } },
+        { type: "content_block_delta", index, delta: tool ? { type: "input_json_delta", partial_json: JSON.stringify(tool.input) } : { type: "text_delta", text } },
+        { type: "content_block_stop", index },
         { type: "message_delta", delta: { stop_reason: tool ? "tool_use" : "end_turn", stop_sequence: null }, usage: { output_tokens: 1 } },
         { type: "message_stop" },
       ]);
@@ -1132,6 +1139,24 @@ test("codex shows the output of a command while it runs", async () => {
   expect(await waitFor("│ LAST-LINE")).toContain("│ FIRST-LINE");
 }, 60_000);
 
+test("a click opens and closes one row of tools", async () => {
+  const { tui, chat, waitFor } = await startFes();
+  const tool = (text: string) => ({ author: "claude", kind: "tool" as const, text, output: `output of ${text}`, status: "done" as const, isCommand: true });
+  chat["set"]({ parts: [tool("one"), tool("two"), { author: "claude", kind: "text", text: "between" }, tool("three")] });
+  const click = async (text: string) => {
+    const rows = (await waitFor(text)).split("\n");
+    const row = rows.findIndex((line) => line.includes(text));
+    await tui.mockMouse.click(rows[row]!.indexOf(text) + 1, row);
+  };
+  await click("Ran 2 shell commands");
+  expect(await waitFor("│ output of two")).toContain("│ output of one");
+  expect(tui.captureCharFrame()).not.toContain("output of three");
+  await click("Ran 2 shell commands");
+  await waitFor("output of", true);
+  await click("· three");
+  expect(await waitFor("│ output of three")).toContain("▸ Ran 2 shell commands");
+}, 60_000);
+
 test("a long pasted text is short in the input and sent in full", async () => {
   const { tui, waitFor, ask } = await startFes();
   const long = Array.from({ length: 20 }, (_, index) => `pasted $& row ${index + 1}`);
@@ -2020,6 +2045,53 @@ test("a task goes to another agent and the user goes on meanwhile", async () => 
   expect(existsSync(join(cwd, "other.txt"))).toBe(false);
   // Rewinding this conversation leaves background work from earlier conversations intact.
   expect(db.query("SELECT 1 FROM messages WHERE conversation_id = ? AND kind = 'background'").get(chat.conversation.id)).toBeNull();
+}, 60_000);
+
+test("a delegated task stays live through permission and keeps its final reply", async () => {
+  const { tui, waitFor, type } = await startFes();
+  await type("/delegate claude-2 LIVE-NOTE");
+  await waitFor("claude-2 in the background");
+  await waitFor("esc to stop", true);
+  await type("/tasks");
+  await waitFor("enter to see or stop");
+  tui.mockInput.pressEnter();
+  await waitFor("The rest of what it has to know.");
+  tui.mockInput.pressArrow("left");
+  await waitFor("claude-2 in the background");
+  tui.mockInput.pressArrow("down");
+  await waitFor("enter to see or stop");
+  tui.mockInput.pressEnter();
+  await waitFor("ctrl+o details");
+  delegateGate.resolve();
+  const frame = await waitFor("Allow this for claude-2?");
+  expect(frame).toContain("Writing the note now");
+  expect(frame).toMatch(/Writing the note now[^]*live-note.txt[^]*Allow this for/);
+  await Bun.sleep(600);
+  tui.mockInput.pressKey("1");
+  await waitFor("ended ");
+  tui.resize(48, 22);
+  expect(await waitFor(/reply \d+/)).toContain("Writing the note now");
+  expect(readFileSync(join(cwd, "live-note.txt"), "utf8")).toContain("hi");
+  tui.mockInput.pressEscape();
+  await waitFor("claude-2 is done:");
+  await reportRead(waitFor);
+}, 60_000);
+
+test("x stops the watched delegated task in a narrow terminal", async () => {
+  const { tui, waitFor, type } = await startFes();
+  await type("/delegate claude-2 watch me");
+  await waitFor("claude-2 in the background");
+  await waitFor("esc to stop", true);
+  tui.resize(48, 22);
+  tui.mockInput.pressArrow("down");
+  await waitFor("→ claude-2 · watch me");
+  tui.mockInput.pressEnter();
+  await waitFor("x stop");
+  tui.mockInput.pressKey("x");
+  await waitFor("ended ");
+  delegateGate.resolve();
+  tui.mockInput.pressEscape();
+  await waitFor("The user stopped claude-2");
 }, 60_000);
 
 test("a delegated task asks for itself, runs on the chosen model and can be stopped", async () => {

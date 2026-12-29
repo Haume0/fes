@@ -110,7 +110,7 @@ It answers in a second session that gets the messages of the conversation. It ca
 - `/delegate antigravity` alone also asks for the model. You can name one yourself: `/delegate codex (GPT-5.5) write the tests`.
 - Plain words work too, such as "let codex do this". Your agent only does it when you ask, because it uses the limits of the other account.
 - The other agent has the permissions of its own settings. What it wants to ask shows up in Fes with its name.
-- `/tasks`, `↓` or a click on the line below the input, shows what runs in the background, with the output of a command so far, and stops it. `esc` only stops the agent you talk to. Leaving Fes stops everything.
+- `/tasks`, `↓` or a click on the line below the input, opens the list of background tasks. Select an agent to watch its conversation live or a command to see its output. Use `ctrl+o` for transcript details, `x` to stop, or `←` or `esc` to leave the view without stopping it. `esc` only stops the agent you talk to. Leaving Fes stops everything.
 - Going back also takes back what the other agent changed since that message.
 
 A command that Claude Code leaves running in the background, such as a server, is in `/tasks` as well. When it ends, Claude Code goes on by itself.

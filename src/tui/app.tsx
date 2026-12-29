@@ -5,7 +5,7 @@ import { execFile } from "node:child_process";
 import { existsSync, realpathSync, statSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename } from "node:path";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useReducer, useRef, useState, useSyncExternalStore } from "react";
 import { AGENTS, findProgram, installAdapter, loginCommand, READ_ONLY_MODES, typedPath } from "../agents.ts";
 import type { Account } from "../agents.ts";
 import { Chat, DELEGATE } from "../chat.ts";
@@ -30,7 +30,7 @@ import { Rename } from "./rename.tsx";
 import { Review } from "./review.tsx";
 import { Rewind } from "./rewind.tsx";
 import { Setup } from "./setup.tsx";
-import { TaskDetails } from "./task.tsx";
+import { TaskDetails, TaskHeader } from "./task.tsx";
 import { useTheme } from "./theme.tsx";
 import { durationSince, foldedLine, shorten, TranscriptPart } from "./transcript.tsx";
 
@@ -70,6 +70,9 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
   const [expanded, setExpanded] = useState<string | Uint8Array>();
   const inChat = !isReviewing && !expanded;
   const [showDetails, setShowDetails] = useState(false);
+  // The parts that were opened with a click, by the task that is watched and their place in it. Another conversation starts with none.
+  const [opened, toggle] = useReducer((opened: Set<string>, start: string | undefined) => (start === undefined ? new Set<string>() : opened.symmetricDifference(new Set([start]))), new Set<string>());
+  let start = "";
   const [showTodos, setShowTodos] = useState(true);
   const [login, setLogin] = useState<Account>();
   // The key that does something when it is pressed again.
@@ -81,6 +84,11 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
   const { cwd } = chat.conversation;
   const [branch, setBranch] = useState("");
   const request = state.requests[0];
+  const watching = picker?.kind === "task" && picker.task.live ? state.tasks.find(({ id }) => id === picker.task.id) ?? picker.task : undefined;
+  const parts = watching?.live?.parts ?? state.parts;
+  useEffect(() => {
+    if (watching && request) setExpanded(undefined);
+  }, [watching, request]);
   const isWorking = state.turnStartedAt !== undefined;
   const isBusy = isWorking || state.queue.length > 0;
   const asker = request && "task" in request && request.task ? request.task.author : state.opened.name;
@@ -95,6 +103,7 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
   function openConversation(conversation: Conversation) {
     void chat.close();
     setChat(new Chat(conversation));
+    toggle(undefined);
   }
 
   function moveTo(folder: string, conversation: Conversation) {
@@ -313,7 +322,11 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
       return;
     }
     const canOpen = !picker && !request && !login && !state.aside;
-    if (key.ctrl && key.name === "c") {
+    if (watching && !request && (key.name === "escape" || key.name === "left" || key.name === "x")) {
+      key.preventDefault();
+      if (key.name !== "x") setPicker(undefined);
+      else if (!watching.live?.endedAt) chat.stopTask(watching.id);
+    } else if (key.ctrl && key.name === "c") {
       key.preventDefault();
       if (login) setLogin(undefined);
       else if (picker) setPicker(undefined);
@@ -381,25 +394,40 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
           </text>
         </box>
       )}
-      <scrollbox ref={transcript} visible={inChat} flexGrow={1} stickyScroll stickyStart="bottom" scrollbarOptions={{ visible: false }} contentOptions={{ flexDirection: "column" }}>
-        <Header profile={state.profile} session={session} cwd={cwd} />
-        {state.parts.length === 0 && <Home cwd={cwd} rows={Math.min(8, height - 19)} />}
-        {state.parts.map((part, index) => (
-          <TranscriptPart
-            key={index}
-            part={part}
-            author={nameOf(part.author)}
-            previous={state.parts[index - 1]}
-            cwd={cwd}
-            showDetails={showDetails}
-            folded={showDetails ? undefined : foldedLine(state.parts, index)}
-            isStreaming={isWorking && index === state.parts.length - 1}
-            onExpand={!request && !picker && !login && !state.aside ? setExpanded : undefined}
-          />
-        ))}
+      {inChat && watching && <TaskHeader task={watching} />}
+      <scrollbox key={watching?.id ?? "main"} ref={transcript} visible={inChat} flexGrow={1} stickyScroll stickyStart="bottom" scrollbarOptions={{ visible: false }} contentOptions={{ flexDirection: "column" }}>
+        {!watching && <Header profile={state.profile} session={session} cwd={cwd} />}
+        {parts.length === 0 && <Home cwd={cwd} rows={Math.min(8, height - 19)} />}
+        {parts.map((part, index) => {
+          const folded = foldedLine(parts, index);
+          if (folded !== "") start = `${watching?.id ?? "main"}:${index}`;
+          const isOpen = opened.has(start);
+          return (
+            <TranscriptPart
+              key={index}
+              part={part}
+              author={nameOf(part.author)}
+              previous={parts[index - 1]}
+              cwd={cwd}
+              showDetails={showDetails || isOpen}
+              folded={showDetails || (isOpen && folded === "") ? undefined : folded}
+              start={start}
+              onToggle={toggle}
+              isStreaming={(watching ? !watching.live?.endedAt : isWorking) && index === parts.length - 1}
+              onExpand={!request && (!picker || watching) && !login && !state.aside ? setExpanded : undefined}
+            />
+          );
+        })}
       </scrollbox>
 
-      {inChat && <Status state={state} chat={chat} cwd={cwd} showTodos={showTodos} />}
+      {inChat && watching && !request && (
+        <box flexDirection="row" height={1} columnGap={2}>
+          <text fg={color.muted} {...onClick(() => setPicker(undefined))}>←/esc back</text>
+          {!watching.live?.endedAt && <text fg={color.muted} {...onClick(() => chat.stopTask(watching.id))}>x stop</text>}
+          <text fg={color.faint} wrapMode="none" truncate>ctrl+o details</text>
+        </box>
+      )}
+      {inChat && !watching && <Status state={state} chat={chat} cwd={cwd} showTodos={showTodos} />}
 
       {/* Not even hidden during a review or a login, because their keys would still answer. */}
       {inChat && !login && request?.kind === "permission" && <Permission key={request.id} {...request} />}
@@ -419,7 +447,7 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
       {!request && !login && picker?.kind === "message" && (
         <Rewind chat={chat} message={picker.message} onPick={(what) => void rewind(picker.message, what)} onClose={() => setPicker(undefined)} />
       )}
-      {!request && !login && picker?.kind === "task" && (
+      {!request && !login && !watching && picker?.kind === "task" && (
         <TaskDetails
           task={picker.task}
           running={state.tasks.find(({ id }) => id === picker.task.id)}
@@ -475,7 +503,7 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
           flushSync(() => setPressed(pressed === "tab" ? undefined : "tab"));
         }}
       >
-        <box visible={inChat} flexDirection="column" flexShrink={0}>
+        <box visible={inChat && !watching} flexDirection="column" flexShrink={0}>
           <box flexDirection="row" height={1} justifyContent="space-between" columnGap={1}>
             <text fg={color.agent(state.profile.name)} flexShrink={0}>
               ⬢

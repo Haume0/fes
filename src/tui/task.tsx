@@ -6,6 +6,28 @@ import { onClick } from "./click.ts";
 import { useTheme } from "./theme.tsx";
 import { durationSince } from "./transcript.tsx";
 
+export function TaskHeader({ task }: { task: Task }) {
+  const { color } = useTheme();
+  const [, setTick] = useState(0);
+  const endedAt = task.live?.endedAt;
+  useEffect(() => {
+    if (endedAt) return;
+    const timer = setInterval(() => setTick((tick) => tick + 1), 1000);
+    return () => clearInterval(timer);
+  }, [endedAt]);
+
+  return (
+    <box flexDirection="column" flexShrink={0}>
+      <text fg={color.text} wrapMode="none" truncate>
+        <span fg={color.agent(task.author, !endedAt)}>⬢ {nameOf(task.author)}</span> · <strong>{task.name}</strong>
+      </text>
+      <text fg={color.muted} wrapMode="none" truncate>
+        {endedAt ? "ended" : "running"} {durationSince(task.startedAt, endedAt)}{!endedAt && task.activity && ` · ${task.activity}`}
+      </text>
+    </box>
+  );
+}
+
 const OUTPUT_BYTES = 32 * 1024;
 
 // One task of /tasks. The running one is undefined when it has ended. Claude writes the output into a file, and Codex
@@ -57,7 +79,7 @@ export function TaskDetails({ task, running, received, onStop, onBack }: { task:
         {[nameOf(task.author), isRunning ? `running ${runtime}` : "ended", running?.activity].filter(Boolean).join(" · ")}
       </text>
       <box border={["left"]} borderColor={color.border} marginY={1} paddingLeft={1} flexShrink={0} flexDirection="column">
-        {(output ? lines : [task.isDelegated ? "Its work appears in the conversation when it is done." : "No output yet"]).map((line, index) => (
+        {(output ? lines : ["No output yet"]).map((line, index) => (
           <text key={index} fg={color.faint} wrapMode="none" truncate>
             {line || " "}
           </text>

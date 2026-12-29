@@ -60,7 +60,7 @@ export type Part = {
 export type Aside = { author: string; question: string; answer: string; isAnswering: boolean; isError?: boolean; isCommand?: boolean };
 
 // What goes on in the background: a task delegated to another agent, or a command that the agent left running.
-export type Task = { id: string; author: string; name: string; startedAt: number; activity?: string; outputFile?: string; isDelegated: boolean };
+export type Task = { id: string; author: string; name: string; startedAt: number; activity?: string; outputFile?: string; isDelegated: boolean; live?: { parts: Part[]; endedAt?: number } };
 type AskingTask = Pick<Task, "id" | "author">;
 
 // The task is set when a delegated agent asks, and not the opened one.
@@ -564,7 +564,8 @@ export class Chat {
     const requests = new Set<AgentRequest>();
     const later: Promise<string>[] = [];
     let isStopped = false;
-    let parts: Part[] = [];
+    // The open picker keeps this transcript after the task leaves the running list.
+    const live: NonNullable<Task["live"]> = { parts: [{ author: "user", kind: "text", text: task }] };
     const tools = serveTools({
       skills: () => skillsOfOthers(cwd, profile.agent),
       useSkill: async (skill) => (isStopped ? "The user stopped you." : this.useSkill(skill, { name, task: { id, author: name }, requests, later })),
@@ -573,17 +574,18 @@ export class Chat {
     try {
       connection = await connectAgent(profile, {
         onUpdate: (update) => {
-          if (update.sessionUpdate === "agent_message_chunk") parts = withReply(parts, update, name, cwd);
-          else if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") parts = withTool(parts, update, name, cwd);
+          if (update.sessionUpdate === "agent_message_chunk") live.parts = withReply(live.parts, update, name, cwd);
+          else if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") live.parts = withTool(live.parts, update, name, cwd);
           else return;
-          const activity = parts.findLast(({ kind }) => kind === "tool")?.text;
+          const last = live.parts.at(-1);
+          const activity = last?.kind === "tool" ? last.text : undefined;
           this.set({ tasks: this.state.tasks.map((other) => (other.id === id ? { ...other, activity } : other)) });
         },
         onLimits: (pools) => this.receiveLimits(profile, pools),
         onPermission: (request) => {
           const allow = request.options.find(({ kind }) => kind === "allow_once");
           if (allow && usesTool(request, "skill")) return Promise.resolve({ outcome: { outcome: "selected", optionId: allow.optionId } });
-          return new Promise((answer) => requests.add(this.ask({ id: ++this.lastRequestId, kind: "permission", task: { id, author: name }, request, content: () => contentOf(request, parts), answer })));
+          return new Promise((answer) => requests.add(this.ask({ id: ++this.lastRequestId, kind: "permission", task: { id, author: name }, request, content: () => contentOf(request, live.parts), answer })));
         },
         onQuestion: (request) => new Promise((answer) => requests.add(this.ask({ id: ++this.lastRequestId, kind: "question", task: { id, author: name }, request, answer }))),
       });
@@ -608,7 +610,9 @@ export class Chat {
       const end = async (result: string) => {
         for (const request of requests) this.set({ requests: this.state.requests.filter((other) => other !== request) });
         await this.takeTurnSnapshot();
-        this.finished.push({ parts: [start, ...parts.map((part): Part => (part.status === "running" ? { ...part, status: isStopped ? "stopped" : "failed" } : part))], result, isStopped });
+        live.endedAt = Date.now();
+        live.parts = live.parts.map((part): Part => (part.status === "running" ? { ...part, status: isStopped ? "stopped" : "failed" } : part));
+        this.finished.push({ parts: [start, ...live.parts.slice(1)], result, isStopped });
         this.set({ tasks: this.state.tasks.filter((other) => other.id !== id) });
         this.sendQueued();
         await close();
@@ -623,7 +627,7 @@ export class Chat {
         void agent.notify(methods.agent.session.cancel, { sessionId });
         for (const request of requests) cancel(request);
       };
-      this.set({ tasks: [...this.state.tasks, { id, author: name, name: title, startedAt: Date.now(), isDelegated: true }] });
+      this.set({ tasks: [...this.state.tasks, { id, author: name, name: title, startedAt: Date.now(), isDelegated: true, live }] });
       const work = async () => {
         await agent.request(methods.agent.session.prompt, { sessionId, prompt: [{ type: "text", text: withSkills(`${DELEGATED}\n\n${task}`, skills) }, ...images] });
         // It ended its turn to wait for the answer of the user.
