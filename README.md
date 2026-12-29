@@ -79,7 +79,7 @@ Press `tab` twice and choose who continues, or type `/use codex`.
 
 ![The list of agents and accounts, with how much of each limit is used](docs/agents.png)
 
-The list shows how much of each limit is used and when it resets. When you reach a limit, Fes asks whether to continue with another agent or account. It never switches on its own.
+The list shows how much of each limit is used and when it resets for Claude Code, Codex, and Antigravity. OpenCode quota is unknown. When you reach a limit, Fes asks whether to continue with another agent or account. It never switches on its own.
 
 | From | To | What happens |
 |---|---|---|
@@ -110,10 +110,12 @@ It answers in a second session that gets the messages of the conversation. It ca
 - `/delegate antigravity` alone also asks for the model. You can name one yourself: `/delegate codex (GPT-5.5) write the tests`.
 - Plain words work too, such as "let codex do this". Your agent only does it when you ask, because it uses the limits of the other account.
 - The other agent has the permissions of its own settings. What it wants to ask shows up in Fes with its name.
-- `/tasks`, `↓` or a click on the line below the input, opens the list of background tasks. Select an agent to watch its conversation live or a command to see its output. Use `ctrl+o` for transcript details, `x` to stop, or `←` or `esc` to leave the view without stopping it. `esc` only stops the agent you talk to. Leaving Fes stops everything.
+- With an empty input, `↓` selects the first background task. Use `↑`/`↓` to move, `enter` or a click to open, and `x` to stop the selected task. `↑` above the first task returns to the input.
+- The list stays visible in a task conversation. Select `main` or press `esc` to return. Use `pageup`/`pagedown` to scroll and `ctrl+o` for transcript details. `!` marks a task waiting for an answer, and completed tasks stay until you open and leave them.
+- `/tasks` opens the task list. Select an agent to watch its conversation or a command to see its output. Leaving Fes stops everything.
 - Going back also takes back what the other agent changed since that message.
 
-A command that Claude Code leaves running in the background, such as a server, is in `/tasks` as well. When it ends, Claude Code goes on by itself.
+A command that Claude Code leaves running in the background, such as a server, appears in the task list. Claude Code goes on by itself when the command ends, including when it is working on a delegated task.
 
 ## Sharing skills
 
@@ -178,7 +180,9 @@ git diff | fes run opencode "Summarize these changes"
 
 Use an agent name, an extra account such as `claude-2`, or its display name. Piped text is appended to the prompt or used on its own. Plain stdout contains the final answer, and `--json` returns one object even on failure. Diagnostics go to stderr.
 
-To call Fes from another agent, give it a shell command such as `fes run codex "Give a second opinion on this change" --read-only --timeout 60`. Claude Desktop needs shell access to run Fes. Each call opens a fresh session. If the agent asks for permission or an answer, Fes cancels the turn and exits with code 4. Timeout exits with 124 and Ctrl+C exits with 130.
+Mention a skill as `claude@low-poly` in the prompt or piped text to include it immediately. The Fes skill tool can read skills you have always allowed in that folder. Use `--allow-skills` to let it read any skill offered by the tool. If access is denied, Fes prints a hint on stderr and the run continues. Skill access also works with `--read-only` when the agent supports MCP tools in that mode.
+
+To call Fes from another agent, give it a shell command such as `fes run codex "Give a second opinion on this change" --read-only --timeout 60`. Claude Desktop needs shell access to run Fes. Each call opens a fresh session. Fes handles its own skill tool permission automatically. Other permission requests and questions cancel the turn with exit code 4. Timeout exits with 124 and Ctrl+C exits with 130.
 
 ## Keys and commands
 
@@ -192,7 +196,7 @@ To call Fes from another agent, give it a shell command such as `fes run codex "
 | `shift+tab` | change the mode, without the ones that never ask |
 | `ctrl+x` | review the changes |
 | `ctrl+r` | search the earlier messages in this folder |
-| `↓` | see what runs in the background |
+| `↓` | focus background tasks from an empty input |
 | `esc` | stop the reply |
 | `esc` `esc` | clear the input, or go back to an earlier message, with or without the code |
 | `?` | show the shortcuts |
@@ -217,6 +221,7 @@ To call Fes from another agent, give it a shell command such as `fes run codex "
 | `/use codex` | go straight to an agent or account |
 | `/resume`, `/clear` | open an earlier conversation or start a new one. The newest conversation is at the bottom. Press `↑` for older ones, `ctrl+a` for all projects or `ctrl+d` twice to delete one |
 | `/delegate codex fix the build` | hand a task to another agent, which works in the background |
+| `/limits` | see each account’s last known quota and reset times, most remaining first, without asking an agent |
 | `/tasks` | see or stop what runs in the background |
 | `/skill` | choose a skill of any agent for your message, where it becomes `claude@low-poly` |
 | `/copy` | copy the last reply, or one of the code blocks in it |

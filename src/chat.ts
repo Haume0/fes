@@ -18,9 +18,9 @@ import type {
   UsageUpdate,
 } from "@agentclientprotocol/sdk/unstable";
 import type { BackgroundTask, ClaudeMessage } from "./agents.ts";
-import { askBeforeEdits, connectAgent, errorText, killTree, loginCommand, matchModel, modelsIn, READ_ONLY_MODES, RUNNING_COMMAND, sharedMcpServers } from "./agents.ts";
+import { antigravityLimits, askBeforeEdits, connectAgent, errorText, killTree, loginCommand, matchModel, modelsIn, READ_ONLY_MODES, RUNNING_COMMAND, sharedMcpServers } from "./agents.ts";
 import { db, listLimits, listProfiles, saveLimits } from "./db.ts";
-import type { AgentSession, Conversation, Limits, Message, Profile, Turn } from "./db.ts";
+import type { AgentSession, Conversation, Limits, LimitWindow, Message, Profile, Turn } from "./db.ts";
 import { withHistory } from "./handoff.ts";
 import { imagesIn, imageSource, linkedImages, previewPath } from "./images.ts";
 import { nameOf, profileNamed, readSettings, saveSettings } from "./settings.ts";
@@ -28,7 +28,8 @@ import { findSkill, mentionedSkills, readSkill, skillsOfOthers, withSkills } fro
 import type { Skill } from "./skills.ts";
 import { nameFiles, takeSnapshot, undoTurns } from "./snapshots.ts";
 import type { Undo } from "./snapshots.ts";
-import { serveTools } from "./tools.ts";
+import { serveTools, usesTool } from "./tools.ts";
+import { limitsOverview } from "./tui/limits.ts";
 import type { DelegateArguments } from "./tools.ts";
 
 export type FileChange = { path: string; oldText: string; newText: string };
@@ -60,7 +61,7 @@ export type Part = {
 export type Aside = { author: string; question: string; answer: string; isAnswering: boolean; isError?: boolean; isCommand?: boolean };
 
 // What goes on in the background: a task delegated to another agent, or a command that the agent left running.
-export type Task = { id: string; author: string; name: string; startedAt: number; activity?: string; outputFile?: string; isDelegated: boolean; live?: { parts: Part[]; endedAt?: number } };
+export type Task = { id: string; author: string; name: string; command?: string; startedAt: number; activity?: string; outputFile?: string; isDelegated: boolean; live?: { parts: Part[]; options?: SessionConfigOption[]; used?: number; endedAt?: number; outcome?: "done" | "stopped" | "failed" } };
 type AskingTask = Pick<Task, "id" | "author">;
 
 // The task is set when a delegated agent asks, and not the opened one.
@@ -97,6 +98,7 @@ export type ChatState = {
   limits: Record<string, Limits>;
   aside: Aside | undefined;
   tasks: Task[];
+  delegatedTasks: Task[];
 };
 
 // The adapters start the agents through their SDK, and Claude then tells the user it runs non-interactively.
@@ -151,7 +153,11 @@ function isSessionCommand(agent: Profile["agent"], text: string) {
 type Agent = Awaited<ReturnType<typeof connectAgent>>["agent"];
 const REPORTED = "Report of a delegated task:";
 
+// Keep the cooldown when the user opens another conversation.
+const antigravityCheckedAt = new Map<string, number>();
+
 export class Chat {
+  private antigravityChecks = new Map<string, AbortController>();
   state: ChatState;
   private listeners = new Set<() => void>();
   private connection: Awaited<ReturnType<typeof connectAgent>> | undefined;
@@ -184,6 +190,7 @@ export class Chat {
     // After esc a call that was already on its way can still arrive.
     useSkill: async (name) => (this.stopped ? "Your turn has ended." : this.useSkill(name, { name: this.state.opened.name })),
     delegate: (args) => this.delegate(args),
+    limits: limitsOverview,
   });
   // The user asked for it in this turn with /delegate, so the tool needs no permission.
   private mayDelegate = false;
@@ -233,9 +240,11 @@ export class Chat {
       limits: listLimits(),
       aside: undefined,
       tasks: [],
+      delegatedTasks: [],
     };
     this.savedParts = this.state.parts.length;
     this.start(this.state.profile);
+    void this.refreshAntigravityLimits();
   }
 
   subscribe = (listener: () => void) => {
@@ -293,7 +302,7 @@ export class Chat {
         // The user can move on while this agent opens. It must not get the message meant for the next one.
         if (this.lastSwitch === thisSwitch) this.set({ connection: "open", canSteer });
         // Not awaited, because it can take seconds. An agent or account without limits answers with an error.
-        void agent.request(methods.agent.quota.status, {}).then(({ pools }) => this.receiveLimits(profile, pools), () => {});
+        if (profile.agent !== "antigravity") void agent.request(methods.agent.quota.status, {}).then(({ pools }) => this.receiveLimits(profile, pools), () => {});
       } catch (error) {
         if (this.lastSwitch === thisSwitch) this.fail(error);
       }
@@ -313,7 +322,7 @@ export class Chat {
       onLimits: (pools) => this.receiveLimits(profile, pools),
       onPermission: (request) => {
         const allow = request.options.find(({ kind }) => kind === "allow_once");
-        if (allow && (usesTool(request, "skill") || (this.mayDelegate && usesTool(request, "delegate")))) return Promise.resolve({ outcome: { outcome: "selected", optionId: allow.optionId } });
+        if (allow && (usesTool(request, "skill") || usesTool(request, "limits") || (this.mayDelegate && usesTool(request, "delegate")))) return Promise.resolve({ outcome: { outcome: "selected", optionId: allow.optionId } });
         return new Promise((answer) => this.ask({ id: ++this.lastRequestId, kind: "permission", request, content: () => contentOf(request, this.state.parts), answer }));
       },
       onQuestion: (request) => new Promise((answer) => this.ask({ id: ++this.lastRequestId, kind: "question", request, answer })),
@@ -372,6 +381,10 @@ export class Chat {
   }
 
   send(text: string, queueOnly = false, agentCommand = false) {
+    if (!agentCommand && text.trim() === "/limits") {
+      void this.refreshAntigravityLimits();
+      return this.set({ aside: { author: this.state.opened.name, question: "/limits", answer: limitsOverview(), isCommand: true, isAnswering: false } });
+    }
     // A follow-up must not overtake a queued command at the next tool boundary.
     const steer = !queueOnly && this.canSendNow(text) && !this.state.queue.some((entry) => SLASH_COMMAND.test(entry.text)) && readSettings().followUp === "steer";
     this.set({ queue: [...this.state.queue, { text, delivery: steer ? "steer" : "next", agentCommand }] });
@@ -482,6 +495,7 @@ export class Chat {
       if (LOGGED_OUT.test(errorText(error))) this.notice(`Log in to ${nameOf(profile.name)} first: switch to it with /use ${nameOf(profile.name)}.`);
     }
 
+    void this.refreshAntigravityLimits(profile);
     this.asking = undefined;
     await this.takeTurnSnapshot();
     // Its end takes a moment that only the next switch has to wait for.
@@ -564,6 +578,11 @@ export class Chat {
     const requests = new Set<AgentRequest>();
     const later: Promise<string>[] = [];
     let isStopped = false;
+    const background = new Map<string, boolean>();
+    let hadBackground = false;
+    let prompting = true;
+    let codexActive = false;
+    let wake: (() => void) | undefined;
     // The open picker keeps this transcript after the task leaves the running list.
     const live: NonNullable<Task["live"]> = { parts: [{ author: "user", kind: "text", text: task }] };
     const tools = serveTools({
@@ -573,7 +592,31 @@ export class Chat {
     let connection: Awaited<ReturnType<typeof connectAgent>> | undefined;
     try {
       connection = await connectAgent(profile, {
+        onBackgroundTask: ({ asyncTaskId, taskType, sessionUpdate, state }) => {
+          if (state && state !== "running") background.delete(asyncTaskId);
+          else if (taskType === "turn" || sessionUpdate === "async_task_spawned") {
+            hadBackground = true;
+            background.set(asyncTaskId, taskType === "turn");
+          }
+          wake?.();
+        },
         onUpdate: (update) => {
+          if (profile.agent === "codex" && update.sessionUpdate === "session_info_update") {
+            const status = codexThreadStatus(update);
+            if (status) {
+              // As on the main connection, an active prompt belongs to the turn we already await.
+              if (status !== "active" || !prompting) codexActive = status === "active";
+              wake?.();
+            }
+            return;
+          }
+          if (update.sessionUpdate === "config_option_update" || update.sessionUpdate === "usage_update") {
+            // The open transcript shares live data with the running task.
+            if (update.sessionUpdate === "config_option_update") live.options = update.configOptions;
+            else live.used = update.used;
+            this.set({ tasks: [...this.state.tasks] });
+            return;
+          }
           if (update.sessionUpdate === "agent_message_chunk") live.parts = withReply(live.parts, update, name, cwd);
           else if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") live.parts = withTool(live.parts, update, name, cwd);
           else return;
@@ -595,22 +638,25 @@ export class Chat {
         mcpServers: [...(await sharedMcpServers(profile, cwd)), tools.mcpServer],
         _meta: { claudeCode: { options: { promptSuggestions: false } } },
       });
+      live.options ??= configOptions ?? undefined;
       await askBeforeEdits(agent, sessionId, profile, configOptions ?? []);
       if (model) {
         const models = modelsIn(configOptions ?? []);
         const match = matchModel(models, model);
         if (!match) throw new Error(`${nameOf(name)} has no model "${model}". Its models: ${models.map(({ name }) => name).join(", ") || "it does not offer a choice"}`);
-        await agent.request(methods.agent.session.setConfigOption, { sessionId, configId: configOptions!.find(({ category }) => category === "model")!.id, value: match.value });
+        live.options = (await agent.request(methods.agent.session.setConfigOption, { sessionId, configId: configOptions!.find(({ category }) => category === "model")!.id, value: match.value })).configOptions;
       }
       const images = imagesIn(task);
       if (images.length > 0 && !connection.capabilities?.promptCapabilities?.image) this.notice(`${nameOf(name)} cannot see images.`);
       if (this.isClosing || this.stops !== stops) throw new Error("The user stopped it.");
 
       const { close } = connection;
-      const end = async (result: string) => {
+      const end = async (result: string, failed = false) => {
+        void this.refreshAntigravityLimits(profile);
         for (const request of requests) this.set({ requests: this.state.requests.filter((other) => other !== request) });
         await this.takeTurnSnapshot();
         live.endedAt = Date.now();
+        live.outcome = isStopped ? "stopped" : failed ? "failed" : "done";
         live.parts = live.parts.map((part): Part => (part.status === "running" ? { ...part, status: isStopped ? "stopped" : "failed" } : part));
         this.finished.push({ parts: [start, ...live.parts.slice(1)], result, isStopped });
         this.set({ tasks: this.state.tasks.filter((other) => other.id !== id) });
@@ -623,22 +669,50 @@ export class Chat {
       // Both can be the same agent with different models, so its name alone does not tell who did what.
       const start: Part = { author: "fes", kind: "background", text: `${nameOf(name)} in the background: ${title}` };
       const stop = () => {
+        if (isStopped) return;
         isStopped = true;
+        wake?.();
         void agent.notify(methods.agent.session.cancel, { sessionId });
+        for (const [asyncTaskId, isTurn] of background) {
+          if (!isTurn) void agent.request("_session/async_task/stop", { sessionId, asyncTaskId }).catch(() => {});
+        }
         for (const request of requests) cancel(request);
       };
-      this.set({ tasks: [...this.state.tasks, { id, author: name, name: title, startedAt: Date.now(), isDelegated: true, live }] });
+      // Keep the shared transcript visible after the task leaves the running list.
+      const delegated = { id, author: name, name: title, startedAt: Date.now(), isDelegated: true, live };
+      this.set({ tasks: [...this.state.tasks, delegated], delegatedTasks: [...this.state.delegatedTasks, delegated] });
+      let disconnected = false;
+      void connection.exited.then(() => {
+        disconnected = true;
+        wake?.();
+      });
       const work = async () => {
         await agent.request(methods.agent.session.prompt, { sessionId, prompt: [{ type: "text", text: withSkills(`${DELEGATED}\n\n${task}`, skills) }, ...images] });
+        prompting = false;
         // It ended its turn to wait for the answer of the user.
         for (const answer of later) {
           const text = await answer;
-          if (!isStopped) await agent.request(methods.agent.session.prompt, { sessionId, prompt: [{ type: "text", text }] });
+          if (isStopped) break;
+          prompting = true;
+          await agent.request(methods.agent.session.prompt, { sessionId, prompt: [{ type: "text", text }] });
+          prompting = false;
         }
+        while (!isStopped && hadBackground && !disconnected) {
+          const idle = background.size === 0 && !codexActive;
+          const changed = Promise.withResolvers<boolean>();
+          wake = () => changed.resolve(false);
+          // The command can finish before the adapter announces its follow-up turn.
+          const grace = idle ? setTimeout(() => changed.resolve(true), 5000) : undefined;
+          const expired = await changed.promise;
+          clearTimeout(grace);
+          wake = undefined;
+          if (expired) break;
+        }
+        if (disconnected && !isStopped) throw new Error("The agent disconnected.");
       };
       const ended = work().then(
         () => end(isStopped ? `The user stopped ${nameOf(name)}: ${title}` : `${nameOf(name)} is done: ${title}`),
-        (error) => end(`${nameOf(name)} failed: ${errorText(error)}`),
+        (error) => isStopped ? end(`The user stopped ${nameOf(name)}: ${title}`) : end(`${nameOf(name)} failed: ${errorText(error)}`, true),
       );
       this.delegated.set(id, { stop, ended });
       return `${nameOf(name)} works on it now, in the background. Its report comes as a message when it is done. Tell the user in one sentence and end your turn, or go on with something else that does not touch its files.`;
@@ -669,7 +743,12 @@ export class Chat {
 
   // The command goes on, and the agent with it.
   moveToBackground() {
-    if (this.state.opened.agent !== "claude") return this.notice(`${nameOf(this.state.opened.name)} cannot move a running command to the background.`);
+    if (this.state.opened.agent !== "claude") {
+      const text = `${nameOf(this.state.opened.name)} cannot move a running command to the background.`;
+      const last = this.state.parts.at(-1);
+      if (last?.kind !== "notice" || last.text !== text) this.notice(text);
+      return;
+    }
     for (const { toolCallId } of this.state.parts.filter(({ status, isCommand }) => status === "running" && isCommand)) {
       void this.moveCommand(toolCallId!).catch((error) => this.showError(error));
     }
@@ -684,6 +763,10 @@ export class Chat {
       await Bun.sleep(500);
     }
     this.notice("This command cannot be moved to the background.");
+  }
+
+  dismissTask(id: string) {
+    this.set({ delegatedTasks: this.state.delegatedTasks.filter((task) => task.id !== id) });
   }
 
   stopTask(id: string) {
@@ -703,7 +786,9 @@ export class Chat {
       this.ownTurn = { id, reason: description ?? "" };
       this.sendQueued();
     } else if (sessionUpdate === "async_task_spawned") {
-      this.set({ tasks: [...this.state.tasks.filter((task) => task.id !== id), { id, author: this.state.opened.name, name: name ?? "Command", startedAt: Date.now(), outputFile: outputFilePath, isDelegated: false }] });
+      // Claude names background commands by their tool description and gives them a new task ID.
+      const command = this.state.parts.findLast((part) => part.isCommand && (part.toolCallId === id || (part.description && (part.description === name || part.description === description))))?.text;
+      this.set({ tasks: [...this.state.tasks.filter((task) => task.id !== id), { id, author: this.state.opened.name, name: name ?? "Command", command, startedAt: Date.now(), outputFile: outputFilePath, isDelegated: false }] });
     } else if (state && state !== "running") {
       if (id === this.ownTurn?.id) {
         this.ownTurn = undefined;
@@ -732,6 +817,7 @@ export class Chat {
     db.query("INSERT INTO turns (message_id, agent, before) VALUES (?, ?, ?)").run(messageId, opened.agent, before ?? null);
     if (opened.agent === "codex") this.promptId = messageId;
     await ended;
+    void this.refreshAntigravityLimits(opened);
     if (opened.agent === "codex") {
       this.set({ isPrompting: false });
       await this.steering;
@@ -984,6 +1070,7 @@ export class Chat {
       db.query("UPDATE turns SET session_id = ?, cursor = ?, seen_message_id = ? WHERE message_id = ?").run(this.sessionId, this.cursor, lastId, this.promptId);
     }
     this.promptId = undefined;
+    void this.refreshAntigravityLimits(profile);
   }
 
   private async prompt(text: string, promptId: number) {
@@ -1199,6 +1286,7 @@ export class Chat {
 
   async close() {
     this.isClosing = true;
+    for (const check of this.antigravityChecks.values()) check.abort();
     this.lastSwitch++;
     this.set({ queue: [] });
     this.stop();
@@ -1223,6 +1311,26 @@ export class Chat {
     return pending;
   }
 
+  async refreshAntigravityLimits(afterTurn?: Profile) {
+    if (this.isClosing || (afterTurn && afterTurn.agent !== "antigravity")) return;
+    await Promise.all(listProfiles().map(async (profile) => {
+      if (profile.agent !== "antigravity" || (afterTurn && profile.name !== afterTurn.name)) return;
+      const now = Date.now();
+      if (!afterTurn && now - (antigravityCheckedAt.get(profile.name) ?? -Infinity) < 60_000) return;
+      antigravityCheckedAt.set(profile.name, now);
+      // A reading started before the turn ended may miss that turn's usage.
+      this.antigravityChecks.get(profile.name)?.abort();
+      const check = new AbortController();
+      this.antigravityChecks.set(profile.name, check);
+      try {
+        const windows = await antigravityLimits(profile, check.signal);
+        if (windows && !check.signal.aborted && listProfiles().some(({ name }) => name === profile.name)) this.storeLimits(profile, windows);
+      } finally {
+        if (this.antigravityChecks.get(profile.name) === check) this.antigravityChecks.delete(profile.name);
+      }
+    }));
+  }
+
   private receiveLimits(profile: Profile, pools: QuotaPool[]) {
     const windows = pools.flatMap((pool, index) =>
       pool.meters.flatMap(({ usedPercent, window, resetsAt }) => {
@@ -1235,9 +1343,17 @@ export class Chat {
       }),
     );
     if (windows.length === 0) return;
+    this.storeLimits(profile, windows);
+  }
+
+  private storeLimits(profile: Profile, windows: LimitWindow[]) {
     const limits = { windows, updatedAt: Date.now() };
     saveLimits(profile.name, limits);
-    this.set({ limits: { ...this.state.limits, [profile.name]: limits } });
+    const { aside } = this.state;
+    this.set({
+      limits: { ...this.state.limits, [profile.name]: limits },
+      ...(aside?.isCommand && aside.question === "/limits" && { aside: { ...aside, answer: limitsOverview() } }),
+    });
   }
 
   private countTokens(message: ClaudeMessage) {
@@ -1256,7 +1372,7 @@ export class Chat {
       case "session_info_update": {
         // A late form answer can start a Codex turn outside session/prompt. ACP v1 only reports it in threadStatus.
         if (this.state.opened.agent !== "codex" || this.state.connection !== "open" || this.isClosing) return;
-        const status = (update._meta?.codex as { threadStatus?: { type?: string } } | undefined)?.threadStatus?.type;
+        const status = codexThreadStatus(update);
         if (status === "active" && this.state.turnStartedAt === undefined) {
           this.ownTurn = { id: this.sessionId, reason: "" };
           this.sendQueued();
@@ -1423,6 +1539,10 @@ function withReply(parts: Part[], { content, messageId }: ContentChunk, author: 
   return content.text.trim() ? [...parts, { author, kind: "text", text: content.text, messageId: messageId ?? undefined }] : parts;
 }
 
+function codexThreadStatus(update: Extract<SessionUpdate, { sessionUpdate: "session_info_update" }>) {
+  return (update._meta?.codex as { threadStatus?: { type?: string } } | undefined)?.threadStatus?.type;
+}
+
 function withTool(parts: Part[], update: ToolCall | ToolCallUpdate, author: string, cwd: string): Part[] {
   const known = parts.findLast((part) => part.toolCallId === update.toolCallId);
   const input = update.rawInput as { description?: unknown; timeout?: unknown } | null | undefined;
@@ -1486,11 +1606,6 @@ function withTool(parts: Part[], update: ToolCall | ToolCallUpdate, author: stri
 }
 
 // Whether the agent asks for a tool of Fes. Antigravity calls all of them through one of its own.
-function usesTool({ toolCall: { title, name, rawInput } }: RequestPermissionRequest, tool: string) {
-  const { ServerName, ToolName } = (rawInput ?? {}) as { ServerName?: string; ToolName?: string };
-  return title === `fes: ${tool}` || (name === "call_mcp_tool" && ServerName === "fes" && ToolName === tool);
-}
-
 const isOfTask = (request: AgentRequest) => "task" in request && request.task !== undefined;
 
 // With its background tasks switched on, the Claude adapter leaves out what it already sent with the tool: the diff or

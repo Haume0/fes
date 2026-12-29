@@ -77,6 +77,7 @@ const slowReply = (message: object) => {
 };
 
 const CLAUDE_TOOLS: Record<string, { name: string; input: unknown }> = {
+  "GET-LIMITS": { name: "mcp__fes__limits", input: {} },
   "READ-SCREENSHOT": { name: "Read", input: { file_path: preview } },
   "CREATE-FILE": { name: "Write", input: { file_path: join(cwd, "note.txt"), content: "hi\n" } },
   "CREATE-OTHER": { name: "Write", input: { file_path: join(cwd, "other.txt"), content: "other\n" } },
@@ -1181,32 +1182,32 @@ test("a running command of claude moves to the background", async () => {
   await waitFor("ctrl+b to run in the background");
   await Bun.sleep(1000);
   tui.mockInput.pressKey("b", { ctrl: true });
-  await waitFor("claude in the background");
+  await waitFor("1 background task (↓)");
   // Claude goes on without waiting for the command.
   await waitFor("esc to stop", true);
   tui.mockInput.pressArrow("down");
-  await waitFor("→ claude · sleeps slowly");
+  await waitFor("→ $ echo TICK");
   tui.mockInput.pressEnter();
   await waitFor("│ TICK");
   tui.mockInput.pressKey("x");
-  await waitFor("in the background", true);
+  await waitFor("background task (↓)", true);
 }, 60_000);
 
 test("a command that codex leaves running is in the list", async () => {
   const { tui, waitFor, type } = await startFes({ profile: "codex" });
   await type("CODEX-LIVE LEAVE-IT please");
-  if ((await waitFor(/Allow this\?|codex in the background/)).includes("Allow this?")) {
+  if ((await waitFor(/Allow this\?|1 background task/)).includes("Allow this?")) {
     await Bun.sleep(600);
     tui.mockInput.pressKey("1");
   }
-  await waitFor("codex in the background");
+  await waitFor("1 background task (↓)");
   expect(await waitFor("esc to stop", true)).toContain("· echo FIRST-LINE");
   tui.mockInput.pressArrow("down");
-  await waitFor("→ codex · echo");
+  expect(await waitFor("→ $ echo FIRST-LINE")).not.toContain("⬢ main");
   tui.mockInput.pressEnter();
   await waitFor("│ FIRST-LINE");
   tui.mockInput.pressKey("x");
-  await waitFor("in the background", true);
+  await waitFor("background task (↓)", true);
   await waitFor("ended");
 }, 60_000);
 
@@ -2001,13 +2002,115 @@ async function reportRead(waitFor: (text: string) => Promise<string>) {
   await waitFor(`reply ${requests.length}`);
 }
 
+test("/limits and the limits tool show saved quota without saving the command", async () => {
+  const { db, listLimits, saveLimits, listPrompts } = await import("../src/db.ts");
+  const { chat, type, waitFor, tui } = await startFes();
+  // Earlier switches can leave quota readings for both Codex accounts.
+  const previous = listLimits();
+  db.query("DELETE FROM limits").run();
+  const updatedAt = Date.now() - 300_000;
+  const resetsAt = new Date(Date.now() + 3600_000).toISOString();
+  const expired = new Date(Date.now() - 1000).toISOString();
+  const short = { name: "5h", isPlan: true, usedPercent: 40, resetsAt };
+  const week = { ...short, name: "7d", usedPercent: 10 };
+  saveLimits("claude", { updatedAt, windows: [{ ...short, resetsAt: expired }, { ...week, usedPercent: 90 }] });
+  saveLimits("claude-2", { updatedAt, windows: [short, week, { ...short, name: "extra", isPlan: false, usedPercent: 99 }] });
+  saveLimits("codex", { updatedAt, windows: [short, { ...week, usedPercent: 20 }] });
+  try {
+    const count = requests.length;
+    const prompts = listPrompts(cwd);
+    await type("/limits ");
+    const frame = await waitFor("enter or esc to close");
+    expect(frame).toContain("60% left");
+    const answer = chat.getState().aside!.answer;
+    expect(answer).toMatch(/^Now .*Z\nclaude-2 \(claude\).*\ncodex \(codex\).*\nclaude \(claude\).*\n[^]*codex-2 \(codex\) unknown/);
+    expect(answer).toContain(`100% left, reset ${expired}`);
+    expect(answer).toContain(`7d 90% left, reset ${resetsAt}`);
+    expect(answer).toContain("seen 5m ago");
+    tui.mockInput.pressEscape();
+    await waitFor("enter or esc to close", true);
+    expect(requests.length).toBe(count);
+    expect(listPrompts(cwd)).toEqual(prompts);
+    expect(db.query("SELECT * FROM messages WHERE conversation_id = ?").all(chat.conversation.id)).toHaveLength(0);
+    await type("GET-LIMITS");
+    await waitFor(`reply ${count + 2}`);
+    expect(requests.at(-1)!.body).toContain(JSON.stringify(answer.slice(answer.indexOf("\n"))).slice(1, -1));
+  } finally {
+    db.query("DELETE FROM limits WHERE updated_at = ?").run(updatedAt);
+    for (const [name, limits] of Object.entries(previous)) saveLimits(name, limits);
+  }
+}, 60_000);
+
+test("Antigravity saves usage windows and keeps them when its command fails", async () => {
+  const { customPaths, setPath } = await import("../src/agents.ts");
+  const { db, listLimits, saveLimits } = await import("../src/db.ts");
+  const profile = { name: "antigravity", agent: "antigravity" } as const;
+  const previous = listLimits()[profile.name];
+  const previousPath = customPaths()[profile.agent];
+  const program = join(root, isWindows ? "quota-agy.cmd" : "quota-agy");
+  const resetsAt = new Date(Date.now() + 3600_000).toISOString();
+  const output = JSON.stringify({
+    status: "SUCCESS",
+    command: { name: "usage", data: { groups: [
+      { name: "Gemini Models", buckets: [
+        { window: "weekly", remaining_fraction: 0.75, reset_time: resetsAt },
+        { window: "five_hour", remaining_fraction: 0.5, reset_time: resetsAt },
+      ] },
+      { name: "Other Models", buckets: [{ window: "weekly", remaining_fraction: 0.125, reset_time: resetsAt }] },
+    ] } },
+  });
+  writeFileSync(program, isWindows ? `@echo off\r\necho ${output}\r\n` : `#!/bin/sh\nprintf '%s\\n' '${output}'\n`, { mode: 0o755 });
+  try {
+    expect(setPath(profile.agent, program)).toBe(program);
+    const { chat, type } = await startFes();
+    await type("/limits ");
+    await chat.refreshAntigravityLimits(profile);
+    const saved = listLimits()[profile.name]!;
+    expect(saved.windows).toEqual([
+      { name: "7d", isPlan: true, usedPercent: 25, resetsAt },
+      { name: "5h", isPlan: true, usedPercent: 50, resetsAt },
+      { name: "Other Models", isPlan: false, usedPercent: 87.5, resetsAt },
+    ]);
+    expect(chat.getState().aside?.answer).toContain("antigravity (antigravity) plan 7d 75% left");
+    writeFileSync(program, isWindows ? "@echo off\r\nexit /b 1\r\n" : "#!/bin/sh\nexit 1\n");
+    await chat.refreshAntigravityLimits(profile);
+    expect(listLimits()[profile.name]).toEqual(saved);
+  } finally {
+    setPath(profile.agent, previousPath ?? "default");
+    if (previous) saveLimits(profile.name, previous);
+    else db.query("DELETE FROM limits WHERE profile = ?").run(profile.name);
+  }
+});
+
+test("delegate accepts an account added after the session starts", async () => {
+  const { db, addProfile } = await import("../src/db.ts");
+  const { chat, ask, waitFor } = await startFes();
+  await ask("before adding an account");
+  const delegate = JSON.parse(requests.at(-1)!.tools!).find(({ name }: { name: string }) => name === "mcp__fes__delegate");
+  expect(delegate.input_schema.properties.agent).toMatchObject({ type: "string" });
+  expect(delegate.input_schema.properties.agent).not.toHaveProperty("enum");
+  const home = join(root, "profiles", "claude-3");
+  mkdirSync(home, { recursive: true });
+  writeFileSync(join(home, "settings.json"), readFileSync(join(root, "profiles", "claude-2", "settings.json"), "utf8").replace("key-claude-2", "key-claude-3"));
+  addProfile({ name: "claude-3", agent: "claude" });
+  try {
+    delegateGate.resolve();
+    chat.send("/delegate claude-3 look at the hats");
+    await waitFor("claude-3 is done: look at the hats");
+    await reportRead(waitFor);
+    expect(requests.some(({ key }) => key === "key-claude-3")).toBe(true);
+  } finally {
+    db.query("DELETE FROM profiles WHERE name = 'claude-3'").run();
+  }
+}, 60_000);
+
 test("a task goes to another agent and the user goes on meanwhile", async () => {
   await $`git init -q ${cwd}`.quiet();
   const { db } = await import("../src/db.ts");
   const { chat, tui, waitFor, type, ask, goBack } = await startFes();
   await ask("the secret word is GRAY-HERON");
   await type("/delegate codex CODEX-WRITE a note");
-  await waitFor("codex in the background");
+  await waitFor("⬢ codex  ");
   await waitFor("esc to stop", true);
   await type("CREATE-OTHER please");
   await waitFor("Allow this?");
@@ -2016,7 +2119,7 @@ test("a task goes to another agent and the user goes on meanwhile", async () => 
   await waitFor("+1 -0");
   await waitFor("esc to stop", true);
   let frame = await ask("and what is two plus two?");
-  expect(frame).toMatch(/codex in the background \(↓\)/);
+  expect(frame).toMatch(/⬢ codex  [^\n]*\d+s/);
   await type("/undo");
   await waitFor("Stop the delegated tasks");
 
@@ -2050,20 +2153,17 @@ test("a task goes to another agent and the user goes on meanwhile", async () => 
 test("a delegated task stays live through permission and keeps its final reply", async () => {
   const { tui, waitFor, type } = await startFes();
   await type("/delegate claude-2 LIVE-NOTE");
-  await waitFor("claude-2 in the background");
+  await waitFor("⬢ claude-2  ");
   await waitFor("esc to stop", true);
   await type("/tasks");
   await waitFor("enter to see or stop");
   tui.mockInput.pressEnter();
   await waitFor("The rest of what it has to know.");
-  tui.mockInput.pressArrow("left");
-  await waitFor("claude-2 in the background");
-  tui.mockInput.pressArrow("down");
-  await waitFor("enter to see or stop");
-  tui.mockInput.pressEnter();
-  await waitFor("ctrl+o details");
   delegateGate.resolve();
   const frame = await waitFor("Allow this for claude-2?");
+  expect(frame).toContain("! claude-2");
+  tui.mockInput.pressArrow("left");
+  expect(await waitFor("Allow this for claude-2?")).toContain("! claude-2");
   expect(frame).toContain("Writing the note now");
   expect(frame).toMatch(/Writing the note now[^]*live-note.txt[^]*Allow this for/);
   await Bun.sleep(600);
@@ -2077,21 +2177,99 @@ test("a delegated task stays live through permission and keeps its final reply",
   await reportRead(waitFor);
 }, 60_000);
 
-test("x stops the watched delegated task in a narrow terminal", async () => {
+test.each(["", " (haiku)"])("x stops the watched delegated task in a narrow terminal%s", async (model) => {
   const { tui, waitFor, type } = await startFes();
-  await type("/delegate claude-2 watch me");
-  await waitFor("claude-2 in the background");
+  await type(`/delegate claude-2${model} watch me`);
+  await waitFor("⬢ claude-2  ");
   await waitFor("esc to stop", true);
   tui.resize(48, 22);
   tui.mockInput.pressArrow("down");
-  await waitFor("→ claude-2 · watch me");
+  await tui.renderOnce();
   tui.mockInput.pressEnter();
-  await waitFor("x stop");
+  await waitFor("⬢ claude-2 · watch me");
+  const frame = await waitFor("x stop");
+  const lines = frame.split("\n");
+  const title = lines.findIndex((line) => line.includes("⬢ claude-2 · watch me"));
+  expect(title).toBeGreaterThanOrEqual(0);
+  expect(lines[title + 1]).toMatch(model ? /Haiku.* · running / : /Sonnet|Opus|Fable/);
   tui.mockInput.pressKey("x");
   await waitFor("ended ");
   delegateGate.resolve();
   tui.mockInput.pressEscape();
   await waitFor("The user stopped claude-2");
+}, 60_000);
+
+test("the task list opens conversations by keyboard or click and keeps selection visible", async () => {
+  const { chat, tui, waitFor, type } = await startFes();
+  for (let index = 1; index <= 6; index++) {
+    await type(`/delegate claude-2 task ${index} with a long title to truncate in narrow terminals`);
+    await waitFor(`${index} background task`);
+    await waitFor("esc to stop", true);
+  }
+
+  tui.mockInput.pressArrow("down");
+  await waitFor("→ ⬢ claude-2  ");
+  tui.mockInput.pressArrow("up");
+  await tui.renderOnce();
+  await tui.mockInput.typeText("input ready");
+  await waitFor("→ input ready");
+  tui.mockInput.pressCtrlC();
+  await waitFor("input ready", true);
+
+  tui.mockInput.pressArrow("down");
+  await waitFor("→ ⬢ claude-2  ");
+  tui.mockInput.pressEnter();
+  await waitFor("⬢ claude-2 · task 1");
+  tui.mockInput.pressArrow("right");
+  await tui.renderOnce();
+  expect(tui.captureCharFrame()).toContain("⬢ claude-2 · task 1");
+  tui.mockInput.pressArrow("down");
+  await waitFor("→ ⬢ claude-2  ");
+  tui.mockInput.pressEnter();
+  await waitFor("⬢ claude-2 · task 2");
+  // The opened task stays selected, or x would stop the first one.
+  expect(await waitFor("x stop")).toMatch(/→ ⬢ claude-2 .*task 2/);
+
+  for (let index = 3; index <= 6; index++) {
+    tui.mockInput.pressArrow("down");
+    await tui.renderOnce();
+  }
+  // Give the row a session usage update's value to check its layout without depending on a provider's reporting.
+  chat.getState().delegatedTasks[5]!.live!.used = 61_900;
+  tui.resize(48, 24);
+  const frame = await waitFor("61.9k tokens");
+  const rows = frame.split("\n");
+  const row = rows.findIndex((line) => /→ ⬢ claude-2.*task 6/.test(line));
+  expect(row).toBeGreaterThanOrEqual(0);
+  expect(rows[row]).toMatch(/\d+s · 61\.9k tokens\s*$/);
+  expect(rows.filter((line) => /⬢ claude-2  |\+2 more/.test(line))).toHaveLength(5);
+  await tui.mockMouse.click(rows[row]!.indexOf("claude-2"), row);
+  await waitFor("⬢ claude-2 · task 6");
+
+  tui.mockInput.pressEscape();
+  await tui.renderOnce();
+  await tui.mockInput.typeText("back in main");
+  await waitFor("→ back in main");
+  delegateGate.resolve();
+}, 60_000);
+
+
+test("a completed task stays until its conversation is opened and left", async () => {
+  const { tui, waitFor, type } = await startFes();
+  await type("/delegate claude-2 read later");
+  await waitFor("⬢ claude-2  ");
+  await waitFor("esc to stop", true);
+  delegateGate.resolve();
+  await waitFor("✓ claude-2");
+  await reportRead(waitFor);
+  expect(tui.captureCharFrame()).toContain("✓ claude-2");
+
+  tui.mockInput.pressArrow("down");
+  await tui.renderOnce();
+  tui.mockInput.pressEnter();
+  expect(await waitFor("ended ")).toContain("✓ claude-2");
+  tui.mockInput.pressEscape();
+  await waitFor("✓ claude-2", true);
 }, 60_000);
 
 test("a delegated task asks for itself, runs on the chosen model and can be stopped", async () => {
@@ -2122,7 +2300,7 @@ test("a delegated task asks for itself, runs on the chosen model and can be stop
   await tui.mockInput.typeText("haiku");
   await waitFor("Its own choice", true);
   tui.mockInput.pressEnter();
-  frame = await waitFor("claude-2 in the background");
+  frame = await waitFor("⬢ claude-2  ");
   expect(frame).toMatch(/→ \/delegate claude-2 \(Haiku[^)]*\) look around/);
   await waitFor("esc to stop", true);
   await type("/resume");
@@ -2141,7 +2319,8 @@ test("a delegated task asks for itself, runs on the chosen model and can be stop
   await reportRead(waitFor);
   await waitFor("esc to stop", true);
   expect(requests.findLast(({ key }) => key === "key-claude-2")!.model).toContain("haiku");
-  expect(tui.captureCharFrame()).toMatch(/→ claude-2 · look around +done/);
+  // The list also keeps the stopped task, which was not opened yet.
+  expect(tui.captureCharFrame()).toMatch(/claude-2 · look around +done/);
   tui.mockInput.pressEscape();
   await waitFor("type to filter", true);
 
@@ -2154,20 +2333,20 @@ test("a delegated task asks for itself, runs on the chosen model and can be stop
 test("claude goes on by itself when a command in the background is done", async () => {
   const { tui, waitFor, type, ask } = await startFes();
   await type("RUN-IN-BACKGROUND please");
-  await waitFor("claude in the background");
+  await waitFor("1 background task (↓)");
   await waitFor("esc to stop", true);
   await ask("meanwhile, hello");
   await waitFor('Background command "sleeps" completed');
-  await waitFor("in the background", true);
+  await waitFor("background task (↓)", true);
   await waitFor(`reply ${requests.length}`);
   await waitFor("esc to stop", true);
   expect(requests.at(-1)!.body).toContain("<task-notification>");
 
   await type("LONG-IN-BACKGROUND please");
-  await waitFor("claude in the background");
+  await waitFor("1 background task (↓)");
   await waitFor("esc to stop", true);
   tui.mockInput.pressArrow("down");
-  await waitFor("→ claude · sleeps long");
+  await waitFor("→ $ echo TICK");
   tui.mockInput.pressEnter();
   await waitFor("[x to stop]");
   // The output so far, and not the command in the conversation.
@@ -2175,10 +2354,21 @@ test("claude goes on by itself when a command in the background is done", async 
   tui.mockInput.pressKey("x");
   await waitFor("[x to stop]", true);
   tui.mockInput.pressArrow("left");
-  await waitFor("done");
-  tui.mockInput.pressEscape();
-  await waitFor("in the background", true);
+  await waitFor("background task (↓)", true);
 }, 60_000);
+
+test("a delegated Claude stays running through its background command and follow-up turn", async () => {
+  const { chat, waitFor, type } = await startFes();
+  delegateGate.resolve();
+  await type("/delegate claude-2 RUN-IN-BACKGROUND, follow up after WAIT-A-BIT");
+  await waitFor("1 background task (↓)");
+  await chat["turn"];
+  expect(chat.getState().tasks.some(({ isDelegated }) => isDelegated)).toBe(true);
+  isWaitDue = true;
+  await waitFor("claude-2 is done: RUN-IN-BACKGROUND");
+  expect(requests.some(({ key, body }) => key === "key-claude-2" && body.includes("<task-notification>"))).toBe(true);
+}, 60_000);
+
 
 test("claude shows the diff that it asks about", async () => {
   const { tui, waitFor, type } = await startFes();
@@ -2215,11 +2405,11 @@ test("a delegated task outlives a failing agent, and is not started after esc", 
   await waitFor("Stopped");
   await waitFor("! echo next");
   await Bun.sleep(3000);
-  expect(await waitFor("esc to stop", true)).not.toContain("codex in the background");
+  expect(await waitFor("esc to stop", true)).not.toContain("⬢ codex  ");
 
   await use("codex");
   await type("/delegate claude CREATE-FILE please");
-  await waitFor("claude in the background");
+  await waitFor("⬢ claude  ");
   await waitFor("esc to stop", true);
   isWaitDue = true;
   limitedKey = "key-codex";
@@ -2242,7 +2432,7 @@ test("a turn that claude starts by itself can be stopped, and is taken back duri
   await $`git init -q ${cwd}`.quiet();
   const { tui, waitFor, type, goBack } = await startFes();
   await type("RUN-IN-BACKGROUND, not WAIT-A-BIT");
-  await waitFor("claude in the background");
+  await waitFor("1 background task (↓)");
   await waitFor("esc to stop", true);
   isWaitDue = true;
   await waitFor('Background command "sleeps" completed');
@@ -2253,12 +2443,12 @@ test("a turn that claude starts by itself can be stopped, and is taken back duri
   await waitFor("esc to stop", true);
 
   await type("RUN-IN-BACKGROUND again");
-  await waitFor("claude in the background");
+  await waitFor("1 background task (↓)");
   await waitFor("esc to stop", true);
   await type("/ask codex SLOW-ANSWER");
   await waitFor("codex is answering");
   // Stands in for what claude changes meanwhile.
-  await waitFor("in the background", true);
+  await waitFor("background task (↓)", true);
   // Earlier tasks can leave note.txt behind. Rewinding a new file must remove it.
   const backgroundFile = join(cwd, "background-during-ask.txt");
   writeFileSync(backgroundFile, "by claude\n");
@@ -2281,7 +2471,7 @@ async function delegates(from: string, to: string) {
   const { waitFor, type, use } = await startFes();
   if (from !== "claude") await use(from);
   await type(`/delegate ${to} look at the hats`);
-  await waitFor(`${to} in the background`);
+  await waitFor(`⬢ ${to}  `);
   await waitFor("esc to stop", true);
   const { key, body } = requests.at(-1)!;
   expect(key).toBe(`key-${from}`);
@@ -2473,7 +2663,7 @@ test("a delegated task goes on with a skill that is allowed later", async () => 
   await waitFor("codex wants to use the skill kiln of claude");
   await Bun.sleep(27_000);
   expect(requests.findLast(({ key }) => key === "key-codex")!.body).toContain("The user has not answered yet");
-  expect(tui.captureCharFrame()).toContain("codex in the background");
+  expect(tui.captureCharFrame()).toContain("! codex");
   tui.mockInput.pressKey("1");
   await waitFor("codex is done: GET-SKILL kiln please");
   await reportRead(waitFor);

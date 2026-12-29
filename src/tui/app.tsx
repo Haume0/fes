@@ -1,4 +1,3 @@
-import type { SessionConfigOption, SessionConfigSelectOption } from "@agentclientprotocol/sdk/unstable";
 import type { ScrollBoxRenderable, TextareaRenderable } from "@opentui/core";
 import { flushSync, useKeyboard, useRenderer, useSelectionHandler, useTerminalDimensions } from "@opentui/react";
 import { execFile } from "node:child_process";
@@ -30,7 +29,7 @@ import { Rename } from "./rename.tsx";
 import { Review } from "./review.tsx";
 import { Rewind } from "./rewind.tsx";
 import { Setup } from "./setup.tsx";
-import { TaskDetails, TaskHeader } from "./task.tsx";
+import { choicesOf, modelSettings, settingName, settingOf, TaskDetails, TaskHeader, TaskList } from "./task.tsx";
 import { useTheme } from "./theme.tsx";
 import { durationSince, foldedLine, shorten, TranscriptPart } from "./transcript.tsx";
 
@@ -39,17 +38,6 @@ const SETTING_COMMANDS = { model: "model", effort: "thought_level", permissions:
 
 type PickerKind = "use" | "account" | "logout" | "resume" | "path" | "rewind" | "config" | "ask" | "delegate" | "skill" | "tasks" | "folder" | "copy" | "history" | keyof typeof SETTING_COMMANDS;
 type PickerItem = ListItem & { pick: () => void };
-
-const choicesOf = (option: SessionConfigOption | undefined): SessionConfigSelectOption[] =>
-  option?.type === "select" ? option.options.flatMap((entry) => ("options" in entry ? entry.options : [entry])) : [];
-const settingOf = (options: SessionConfigOption[], category: string) => options.find((option) => option.category === category);
-
-function settingName(options: SessionConfigOption[], category: string) {
-  const option = settingOf(options, category);
-  const choice = choicesOf(option).find(({ value }) => value === option?.currentValue);
-  // Claude Code names its default model and effort just "Default"; only the description says what that is.
-  return choice?.value === "default" && category !== "mode" ? choice.description : choice?.name;
-}
 
 const lastReply = (parts: Part[]) => parts.findLast(({ author, kind }) => kind === "text" && author !== "user")?.text.trim();
 // In a list the code is indented, which is not part of it.
@@ -62,10 +50,10 @@ const codeBlocksOf = (reply: string) =>
 export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) => void }) {
   const renderer = useRenderer();
   const { color } = useTheme();
-  const { height } = useTerminalDimensions();
+  const { height, width } = useTerminalDimensions();
   const [chat, setChat] = useState(initial);
   const state = useSyncExternalStore(chat.subscribe, chat.getState);
-  const [picker, setPicker] = useState<{ kind: PickerKind; filter: string; question?: string; isEverywhere?: boolean; conversation?: Conversation; tasks?: Task[] } | { kind: "models"; profile: Profile; task: string; models?: PickerItem[] } | { kind: "setup"; agent: Profile["agent"] } | { kind: "name"; profile: Profile } | { kind: "message"; message: Part } | { kind: "task"; task: Task; tasks: Task[] }>();
+  const [picker, setPicker] = useState<{ kind: PickerKind; filter: string; question?: string; isEverywhere?: boolean; conversation?: Conversation; tasks?: Task[] } | { kind: "models"; profile: Profile; task: string; models?: PickerItem[] } | { kind: "setup"; agent: Profile["agent"] } | { kind: "name"; profile: Profile } | { kind: "message"; message: Part } | { kind: "task-list"; selected: string } | { kind: "task"; task: Task; tasks?: Task[]; selected?: string }>();
   const [isReviewing, setIsReviewing] = useState(false);
   const [expanded, setExpanded] = useState<string | Uint8Array>();
   const inChat = !isReviewing && !expanded;
@@ -81,10 +69,31 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
   const transcript = useRef<ScrollBoxRenderable>(null);
 
   const [profiles, setProfiles] = useState(listProfiles);
+  const showingAgents = picker?.kind === "use";
+  useEffect(() => {
+    if (showingAgents) void chat.refreshAntigravityLimits();
+  }, [chat, showingAgents]);
   const { cwd } = chat.conversation;
   const [branch, setBranch] = useState("");
   const request = state.requests[0];
   const watching = picker?.kind === "task" && picker.task.live ? state.tasks.find(({ id }) => id === picker.task.id) ?? picker.task : undefined;
+  const commands = state.tasks.filter((task) => !task.isDelegated);
+  const tasks = [...state.delegatedTasks, ...commands];
+  const onTaskList = picker?.kind === "task-list" || !!watching;
+  // A task that was just opened has no selection yet, and x must not stop another one.
+  const selectedId = picker?.kind === "task-list" || picker?.kind === "task" ? picker.selected ?? watching?.id : undefined;
+  const selectedIndex = selectedId === "" ? -1 : Math.max(0, tasks.findIndex(({ id }) => id === selectedId));
+  const selectedTask = tasks[selectedIndex];
+
+  function openTask(task?: Task) {
+    if (watching && watching.id !== task?.id && watching.live?.endedAt) chat.dismissTask(watching.id);
+    setPicker(task ? { kind: "task", task } : undefined);
+  }
+
+  useEffect(() => {
+    if (picker?.kind === "task-list" && tasks.length === 0) setPicker(undefined);
+  }, [picker?.kind, tasks.length]);
+
   const parts = watching?.live?.parts ?? state.parts;
   useEffect(() => {
     if (watching && request) setExpanded(undefined);
@@ -94,7 +103,11 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
   const asker = request && "task" in request && request.task ? request.task.author : state.opened.name;
   const isDelegating = state.tasks.some((task) => task.isDelegated);
   const mode = settingName(state.options, "mode");
-  const model = [settingName(state.options, "model"), settingName(state.options, "thought_level")].filter(Boolean).join(" · ");
+  const hints = [mode && `${mode} (shift+tab)`, "agents (tab×2)", "help (?)"].filter(Boolean).join(" · ");
+  const taskCount = state.tasks.length > 0 ? `${state.tasks.length} background ${state.tasks.length === 1 ? "task" : "tasks"} (↓)` : "";
+  // In a narrow terminal the running tasks matter more than the hints.
+  const showHints = !taskCount || Bun.stringWidth(hints + taskCount) + 2 <= width - 4;
+  const model = modelSettings(state.options);
   const { usage } = state;
   const details = [model, usage && usage.size > 0 && `${Math.round((usage.used / usage.size) * 100)}% context`].filter(Boolean).join(" · ");
   const editedFiles = new Set(state.parts.flatMap((part) => (part.status === "done" ? (part.changes ?? []).map((change) => change.path) : []))).size;
@@ -149,7 +162,7 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
       if (!reply) return chat.notice("There is no reply to copy yet.");
       return codeBlocksOf(reply).length > 0 ? setPicker({ kind: "copy", filter: "" }) : copyReply(reply, "the last reply");
     }
-    if (command === "tasks") return state.tasks.length > 0 ? setPicker({ kind: "tasks", filter: "", tasks: state.tasks }) : chat.notice("Nothing runs in the background.");
+    if (command === "tasks") return tasks.length > 0 ? setPicker({ kind: "tasks", filter: "", tasks }) : chat.notice("Nothing runs in the background.");
     if (command === "config" || command === "settings") return setPicker({ kind: "config", filter: "" });
     if (/^\/ask(\s|$)/.test(text)) {
       const [, name, question] = text.match(/^\/ask\s*(\S*)\s*([\s\S]*)$/)!;
@@ -322,13 +335,25 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
       return;
     }
     const canOpen = !picker && !request && !login && !state.aside;
-    if (watching && !request && (key.name === "escape" || key.name === "left" || key.name === "x")) {
+    if (onTaskList && !request && !key.ctrl && ["up", "down", "return", "escape", "x"].includes(key.name)) {
       key.preventDefault();
-      if (key.name !== "x") setPicker(undefined);
-      else if (!watching.live?.endedAt) chat.stopTask(watching.id);
+      if (key.name === "escape") openTask();
+      else if (key.name === "return") openTask(selectedTask);
+      else if (key.name === "x") {
+        if (selectedTask && !selectedTask.live?.endedAt) chat.stopTask(selectedTask.id);
+      } else {
+        const next = selectedIndex + (key.name === "up" ? -1 : 1);
+        if (!watching && next < 0) openTask();
+        else if (next >= -1 && next < tasks.length) {
+          const selected = tasks[next]?.id ?? "";
+          if (picker?.kind === "task") setPicker({ ...picker, selected });
+          else setPicker({ kind: "task-list", selected });
+        }
+      }
     } else if (key.ctrl && key.name === "c") {
       key.preventDefault();
       if (login) setLogin(undefined);
+      else if (onTaskList) openTask();
       else if (picker) setPicker(undefined);
       else if (state.aside && !request) chat.closeAside();
       else if (isWorking) chat.stop();
@@ -422,8 +447,8 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
 
       {inChat && watching && !request && (
         <box flexDirection="row" height={1} columnGap={2}>
-          <text fg={color.muted} {...onClick(() => setPicker(undefined))}>←/esc back</text>
-          {!watching.live?.endedAt && <text fg={color.muted} {...onClick(() => chat.stopTask(watching.id))}>x stop</text>}
+          <text fg={color.muted} {...onClick(() => openTask())}>esc back</text>
+          {selectedTask && !selectedTask.live?.endedAt && <text fg={color.muted} selectable={false} {...onClick(() => chat.stopTask(selectedTask.id))}>x stop{selectedTask.id !== watching.id && ` ${selectedTask.isDelegated ? nameOf(selectedTask.author) : "command"}`}</text>}
           <text fg={color.faint} wrapMode="none" truncate>ctrl+o details</text>
         </box>
       )}
@@ -453,7 +478,7 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
           running={state.tasks.find(({ id }) => id === picker.task.id)}
           received={state.parts.findLast(({ toolCallId }) => toolCallId === picker.task.id)?.output}
           onStop={() => chat.stopTask(picker.task.id)}
-          onBack={() => setPicker({ kind: "tasks", filter: "", tasks: picker.tasks })}
+          onBack={() => setPicker(picker.tasks ? { kind: "tasks", filter: "", tasks: picker.tasks } : undefined)}
         />
       )}
       {!request && !login && picker?.kind === "models" && (
@@ -465,7 +490,7 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
           onClose={() => setPicker(undefined)}
         />
       )}
-      {!request && !login && picker && picker.kind !== "setup" && picker.kind !== "message" && picker.kind !== "task" && picker.kind !== "models" && picker.kind !== "name" && (
+      {!request && !login && picker && picker.kind !== "task-list" && picker.kind !== "setup" && picker.kind !== "message" && picker.kind !== "task" && picker.kind !== "models" && picker.kind !== "name" && (
         <Picker
           key={picker.kind}
           // The newest is at the bottom, next to the input, and up goes back in time.
@@ -486,7 +511,7 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
         input={input}
         isActive={!request && !picker && !login && inChat && !state.aside}
         onSubmit={submit}
-        onTasks={() => state.tasks.length > 0 && setPicker({ kind: "tasks", filter: "", tasks: state.tasks })}
+        onTasks={() => tasks[0] && setPicker({ kind: "task-list", selected: tasks[0].id })}
         onEscape={(isTwice) => {
           if (input.current!.plainText) {
             const clears = isTwice || pressed === "esc to clear";
@@ -537,11 +562,11 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
                   ? "Press tab again to choose the agent"
                   : pressed === "esc"
                     ? "Press esc again to go back to an earlier message"
-                    : [mode && `${mode} (shift+tab)`, "agents (tab×2)", "help (?)"].filter(Boolean).join(" · ")}
+                    : showHints ? hints : ""}
             </text>
-            {state.tasks.length > 0 && (
-              <text fg={color.muted} flexGrow={1} flexShrink={0} {...onClick(() => inChat && !picker && !request && !login && setPicker({ kind: "tasks", filter: "", tasks: state.tasks }))}>
-                <span fg={color.agent(state.tasks[0]!.author)}>⬢</span> {state.tasks.length === 1 ? nameOf(state.tasks[0]!.author) : state.tasks.length} in the background (↓)
+            {taskCount && (showHints || !pressed) && (
+              <text fg={color.muted} flexGrow={1} flexShrink={0}>
+                {taskCount}
               </text>
             )}
             <text fg={color.faint} flexShrink={1} wrapMode="none" truncate>
@@ -550,6 +575,10 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
           </box>
         </box>
       </Prompt>
+      {inChat && tasks.length > 0 && (
+        <TaskList author={state.profile.name} tasks={tasks} selected={onTaskList ? selectedIndex : undefined} watching={watching} requests={state.requests} width={width - 4}
+          onSelect={(task) => !request && !login && !state.aside && (!picker || onTaskList) && openTask(task)} />
+      )}
     </box>
   );
 
@@ -628,7 +657,7 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
         const task = state.tasks.find((other) => other.id === id);
         return {
           name: `${nameOf(author)} · ${name}`,
-          description: task ? [durationSince(task.startedAt), task.activity].filter(Boolean).join(" · ") : "done",
+          description: task ? [modelSettings(task.live?.options), durationSince(task.startedAt), task.activity].filter(Boolean).join(" · ") : "done",
           pick: () => setPicker({ kind: "task", task: task ?? listed, tasks }),
         };
       });

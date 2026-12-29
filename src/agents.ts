@@ -15,7 +15,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameS
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import packageJson from "../package.json";
-import type { Profile } from "./db.ts";
+import type { LimitWindow, Profile } from "./db.ts";
 
 export const FES_HOME = process.env.FES_HOME ?? join(homedir(), ".fes");
 
@@ -180,6 +180,40 @@ function profileEnv({ name, agent }: Profile) {
   env.CODEX_SQLITE_HOME ??= ACCOUNTS.codex.installedHome;
   for (const key of KEYS) delete env[key];
   return env;
+}
+
+export async function antigravityLimits(profile: Profile, signal: AbortSignal): Promise<LimitWindow[] | undefined> {
+  const program = findProgram(profile.agent);
+  if (!program) return;
+  try {
+    // Antigravity does not implement ACP quota/status, but its CLI reads quota without opening a session.
+    const child = Bun.spawn([program, "usage", "--json"], {
+      env: profileEnv(profile), stdin: "ignore", stdout: "pipe", stderr: "ignore", windowsHide: true, timeout: 10_000, signal,
+    });
+    const [output, code] = await Promise.all([new Response(child.stdout).text(), child.exited]);
+    if (code !== 0 || signal.aborted) return;
+    const result = JSON.parse(output);
+    const groups = result?.command?.data?.groups;
+    if (result?.status !== "SUCCESS" || result.command.name !== "usage" || !Array.isArray(groups)) return;
+
+    const windows: LimitWindow[] = [];
+    for (const [index, group] of groups.entries()) {
+      if (typeof group?.name !== "string" || !group.name.trim() || !Array.isArray(group.buckets)) return;
+      for (const bucket of group.buckets) {
+        if (!bucket) return;
+        const { window, remaining_fraction: remaining, reset_time: resetsAt } = bucket;
+        if (typeof window !== "string" || !window.trim() || typeof remaining !== "number" || !Number.isFinite(remaining) || remaining < 0 || remaining > 1 ||
+          typeof resetsAt !== "string" || !Number.isFinite(Date.parse(resetsAt))) return;
+        const duration = window.trim().toLowerCase();
+        const time = duration === "weekly" ? "7d" : duration.replace(/^pt?(?=\d+[dhm]$)/, "").replace(/^(?:5|five)[ _-]?hours?$/, "5h");
+        const name = index === 0 ? time : group.buckets.length > 1 ? `${group.name} ${time}` : group.name;
+        windows.push({ name, isPlan: index === 0, usedPercent: (1 - remaining) * 100, resetsAt });
+      }
+    }
+    if (windows.length) return windows;
+  } catch {
+    // Keep the last reading if the command fails or its output is unusable.
+  }
 }
 
 // An extra account has its own login but works on the installed agent's session files and settings.

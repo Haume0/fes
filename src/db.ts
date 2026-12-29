@@ -82,8 +82,7 @@ db.run(`CREATE TABLE IF NOT EXISTS turns (
   seen_message_id INTEGER
 )`);
 
-// What the agent of a profile last said about its limits. Only a running agent can be asked, so for the
-// others this is all there is to show.
+// The last quota reading for each profile.
 db.run(`CREATE TABLE IF NOT EXISTS limits (
   profile TEXT PRIMARY KEY REFERENCES profiles(name),
   windows TEXT NOT NULL,
