@@ -3,6 +3,7 @@ import { useKeyboard, useTerminalDimensions } from "@opentui/react";
 import { useRef, useState } from "react";
 import type { Aside as AsideState } from "../chat.ts";
 import { nameOf } from "../settings.ts";
+import { fileLinks } from "./file-links.ts";
 import { useTheme } from "./theme.tsx";
 
 export function Aside({ author, question, answer, isAnswering, isError, isCommand, onClose }: AsideState & { onClose: () => void }) {
@@ -33,7 +34,7 @@ export function Aside({ author, question, answer, isAnswering, isError, isComman
               setBodyHeight(this.height);
             }}
           >
-            {isError ? <text fg={color.accent}>{answer}</text> : <markdown content={answer} streaming={isAnswering} syntaxStyle={syntaxStyle} fg={color.text} tableOptions={{ borderColor: color.border }} />}
+            {isError ? <text fg={color.accent}>{answer}</text> : <markdown inlineHook={fileLinks} content={answer} streaming={isAnswering} syntaxStyle={syntaxStyle} fg={color.text} tableOptions={{ borderColor: color.border }} />}
           </box>
         </scrollbox>
       ) : (

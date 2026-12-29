@@ -7,6 +7,7 @@ import type { Limits, Profile } from "../db.ts";
 import { describeLimits, formatReset } from "./limits.ts";
 import { List } from "./list.tsx";
 import { nameOf } from "../settings.ts";
+import { fileLinks } from "./file-links.ts";
 import { useTheme } from "./theme.tsx";
 import { Diff } from "./transcript.tsx";
 
@@ -40,7 +41,7 @@ export function Permission({ request, task, content, answer }: Extract<AgentRequ
         {content().map((item, index) => {
           if (item.type === "diff") return <Diff key={index} change={{ ...item, oldText: item.oldText ?? "" }} />;
           if (item.type === "content" && item.content.type === "text") {
-            return <markdown key={index} content={item.content.text} syntaxStyle={syntaxStyle} fg={color.muted} />;
+            return <markdown inlineHook={fileLinks} key={index} content={item.content.text} syntaxStyle={syntaxStyle} fg={color.muted} />;
           }
         })}
         </box>

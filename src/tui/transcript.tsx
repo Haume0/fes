@@ -6,6 +6,7 @@ import type { FileChange, Part } from "../chat.ts";
 import { linkedImages } from "../images.ts";
 import { MENTION } from "../skills.ts";
 import { onClick } from "./click.ts";
+import { fileLinks } from "./file-links.ts";
 import { useTheme } from "./theme.tsx";
 
 const DETAIL_LINES = 20;
@@ -246,7 +247,7 @@ export const TranscriptPart = memo(function TranscriptPart({
             ●
           </text>
           <box flexDirection="column" flexGrow={1} flexShrink={1}>
-            <markdown content={part.text} streaming={isStreaming} syntaxStyle={syntaxStyle} fg={color.text} tableOptions={{ borderColor: color.border }} />
+            <markdown inlineHook={fileLinks} content={part.text} streaming={isStreaming} syntaxStyle={syntaxStyle} fg={color.text} tableOptions={{ borderColor: color.border }} />
           </box>
         </box>
       ) : null}
