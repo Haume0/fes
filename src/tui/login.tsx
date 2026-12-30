@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { killTree, startLogin } from "../agents.ts";
 import type { Account } from "../agents.ts";
 import { nameOf } from "../settings.ts";
+import { Panel } from "./components/panel.tsx";
 import { useTheme } from "./theme.tsx";
 
 // The agent's own CLI does the login in the background; this only shows its link and passes on the code.
@@ -55,7 +56,7 @@ export function Login({ account, onCopy, onDone, onClose }: { account: Account; 
   });
 
   return (
-    <box flexDirection="column" border borderColor={color.muted} paddingX={1} gap={1} flexShrink={0}>
+    <Panel>
       <box flexDirection="row" height={1} justifyContent="space-between">
         <text fg={color.text}>
           <strong>Log in to {nameOf(account.name)}</strong>
@@ -92,6 +93,6 @@ export function Login({ account, onCopy, onDone, onClose }: { account: Account; 
         </box>
       )}
       <text fg={color.faint}>{hasFailed ? "enter to try again · esc to close" : isCopied ? "Link copied · waiting for the browser" : "enter to copy the link · esc to cancel"}</text>
-    </box>
+    </Panel>
   );
 }

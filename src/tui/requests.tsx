@@ -5,9 +5,10 @@ import { useRef, useState } from "react";
 import type { AgentRequest } from "../chat.ts";
 import type { Limits, Profile } from "../db.ts";
 import { describeLimits, formatReset } from "./limits.ts";
-import { List } from "./list.tsx";
+import { List } from "./components/list.tsx";
 import { nameOf } from "../settings.ts";
 import { fileLinks } from "./file-links.ts";
+import { Panel } from "./components/panel.tsx";
 import { useTheme } from "./theme.tsx";
 import { Diff } from "./transcript.tsx";
 
@@ -23,7 +24,7 @@ export function Permission({ request, task, content, answer }: Extract<AgentRequ
   });
 
   return (
-    <box flexDirection="column" border borderColor={color.accent} paddingX={1} gap={1} flexShrink={0}>
+    <Panel accent>
       <text fg={color.text}>
         <strong>{task ? `Allow this for ${nameOf(task.author)}?` : "Allow this?"}</strong>
       </text>
@@ -55,7 +56,7 @@ export function Permission({ request, task, content, answer }: Extract<AgentRequ
         }}
       />
       <text fg={color.faint}>enter to choose · pgup/pgdn to scroll · esc to stop{task && ` ${nameOf(task.author)}`}</text>
-    </box>
+    </Panel>
   );
 }
 
@@ -76,7 +77,7 @@ export function LimitReached({
   });
 
   return (
-    <box flexDirection="column" border borderColor={color.accent} paddingX={1} gap={1} flexShrink={0}>
+    <Panel accent>
       <text fg={color.text}>
         <strong>{nameOf(profile.name)} reached its limit</strong>
         {resetsAt && <span fg={color.faint}> resets {formatReset(resetsAt)}</span>}
@@ -91,7 +92,7 @@ export function LimitReached({
         onPick={(index) => Date.now() - openedAt > 500 && answer(others[index])}
       />
       <text fg={color.faint}>enter to choose · esc to stay</text>
-    </box>
+    </Panel>
   );
 }
 
@@ -122,13 +123,13 @@ export function Question({ request, task, answer }: Extract<AgentRequest, { kind
   // A form without fields only asks for a yes, as MCP servers do before they run something.
   if (!question) {
     return (
-      <box flexDirection="column" border borderColor={color.accent} paddingX={1} gap={1} flexShrink={0}>
+      <Panel accent>
         <text fg={color.text}>
           {task && `${nameOf(task.author)}: `}
           <strong>{request.message}</strong>
         </text>
         <List isNumbered items={[{ name: "Yes" }, { name: "No" }]} onPick={(index) => answer({ action: index === 0 ? "accept" : "decline" })} />
-      </box>
+      </Panel>
     );
   }
   const [key, field] = question;
@@ -163,7 +164,7 @@ export function Question({ request, task, answer }: Extract<AgentRequest, { kind
   );
 
   return (
-    <box flexDirection="column" border borderColor={color.accent} paddingX={1} gap={1} flexShrink={0}>
+    <Panel accent>
       <text fg={color.text}>
         {task && `${nameOf(task.author)}: `}
         <strong>{description ?? request.message}</strong>
@@ -213,6 +214,6 @@ export function Question({ request, task, answer }: Extract<AgentRequest, { kind
       <text fg={color.faint}>
         {!isTyping && field.type === "array" ? "space to select · " : ""}enter to answer · esc to {isTyping ? "go back" : "skip"}
       </text>
-    </box>
+    </Panel>
   );
 }

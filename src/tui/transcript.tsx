@@ -1,10 +1,10 @@
-import { useTerminalDimensions } from "@opentui/react";
 import { structuredPatch } from "diff";
-import { basename, sep } from "node:path";
+import { sep } from "node:path";
 import { memo, useEffect, useState } from "react";
 import type { FileChange, Part } from "../chat.ts";
 import { linkedImages } from "../images.ts";
 import { MENTION } from "../skills.ts";
+import { ImagePreview } from "./components/image-preview.tsx";
 import { onClick } from "./click.ts";
 import { fileLinks } from "./file-links.ts";
 import { useTheme } from "./theme.tsx";
@@ -111,25 +111,6 @@ function Tool({ part, cwd, showDetails, onToggle }: { part: Part; cwd: string; s
   );
 }
 
-function Preview({ source, onExpand }: { source: string | Uint8Array; onExpand?: (source: string | Uint8Array) => void }) {
-  const { color } = useTheme();
-  const { height } = useTerminalDimensions();
-  const [status, setStatus] = useState<"loading" | "ready" | "failed">("loading");
-  const label = typeof source === "string" ? basename(source) : "Image";
-  if (status === "failed") return <text fg={color.faint} paddingLeft={2}>{label} · Preview unavailable</text>;
-  return (
-    <box marginLeft={2} flexShrink={0} maxWidth={72} flexDirection="column"
-      {...onClick(() => status === "ready" && onExpand?.(source))}>
-      <image source={source} protocol="auto" fit="fit" width="100%" height={Math.max(3, Math.min(16, Math.floor(height * 0.4)))}
-        onLoad={() => setStatus("ready")} onError={() => setStatus("failed")} />
-      <text fg={color.faint} wrapMode="none" truncate>
-        <span fg={color.accent}>{status === "loading" ? "Loading · " : onExpand ? "[Expand] " : ""}</span>
-        {label}
-      </text>
-    </box>
-  );
-}
-
 const isFolded = (part: Part | undefined) => part?.kind === "tool" && (!part.status || part.status === "done") && !part.changes && !part.images;
 
 // Tools in a row that are done become one line, so that the messages between them stand out. Undefined for a part that
@@ -148,6 +129,7 @@ export function foldedLine(parts: Part[], index: number) {
 export const TranscriptPart = memo(function TranscriptPart({
   part,
   author,
+  questionModel,
   previous,
   cwd,
   showDetails,
@@ -160,6 +142,7 @@ export const TranscriptPart = memo(function TranscriptPart({
   part: Part;
   // As the user calls it, so that a new name is drawn too.
   author: string;
+  questionModel?: string;
   previous: Part | undefined;
   cwd: string;
   showDetails: boolean;
@@ -231,6 +214,7 @@ export const TranscriptPart = memo(function TranscriptPart({
         <text fg={color.muted} marginBottom={1}>
           <span fg={color.agent(part.author)}>⬢</span> {author}
           {previous?.author === "user" && previous.text.startsWith("/ask ") && " · asked"}
+          {questionModel && ` · ${questionModel}`}
         </text>
       )}
       {folded && (
@@ -252,7 +236,7 @@ export const TranscriptPart = memo(function TranscriptPart({
         </box>
       ) : null}
       {part.status !== "running" && part.status !== "failed" && images.map((source, index) => (
-        <Preview key={typeof source === "string" ? source : index} source={source} onExpand={onExpand} />
+        <ImagePreview key={typeof source === "string" ? source : index} source={source} onExpand={onExpand} />
       ))}
     </box>
   );

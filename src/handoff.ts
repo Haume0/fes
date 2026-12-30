@@ -5,12 +5,13 @@ import { nameOf } from "./settings.ts";
 const HISTORY_LIMIT = 64_000;
 
 export function withHistory(unseen: Message[], prompt: string, notice?: (text: string) => void) {
-  if (unseen.length === 0) return prompt;
+  if (unseen.length === 0) return { message: prompt, userHistory: "" };
 
   const does = { text: "", tool: " ran a tool", shell: " ran a shell command", undo: ", the app, for the user", move: ", the app, for the user", background: ", the app" };
   const entries = unseen.map(({ author, kind, text }) => ({
     header: `[${nameOf(author)}${does[kind]}]\n`,
     text,
+    userText: author === "user" && kind === "text",
     // Shell output is attributed to the user, but should not displace their instructions.
     priority: kind === "tool" || kind === "shell" ? 0 : author === "user" ? 2 : 1,
   }));
@@ -38,11 +39,14 @@ export function withHistory(unseen: Message[], prompt: string, notice?: (text: s
   }
   const visible = warning + entries.filter(({ header }) => header).map(({ header, text }) => header + text).join("\n\n");
 
-  return `<conversation_history>
+  // Only visible user messages can attach images. Shell output also has the author "user".
+  const userHistory = entries.filter(({ userText }) => userText).map(({ text }) => text).join("\n");
+  const message = `<conversation_history>
 This conversation is already in progress. These are the messages you have not seen, oldest first; replies are marked with the name of the agent that wrote them. Use them as context and do not redo finished work. Answer only the new message after this block.
 
 ${visible}
 </conversation_history>
 
 ${prompt}`;
+  return { message, userHistory };
 }

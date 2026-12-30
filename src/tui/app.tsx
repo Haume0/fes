@@ -8,20 +8,22 @@ import { useEffect, useReducer, useRef, useState, useSyncExternalStore } from "r
 import { AGENTS, findProgram, installAdapter, loginCommand, READ_ONLY_MODES, typedPath } from "../agents.ts";
 import type { Account } from "../agents.ts";
 import { Chat, DELEGATE } from "../chat.ts";
-import type { ChatState, Part, Task } from "../chat.ts";
+import type { Part, Task } from "../chat.ts";
 import { addProfile, createConversation, deleteConversation, listProfiles, listPrompts, listRecentConversations, moveConversation, renameConversation } from "../db.ts";
 import type { Conversation, Profile } from "../db.ts";
 import { nameOf, profileNamed, readSettings, saveSettings, setRemoved } from "../settings.ts";
-import type { Settings } from "../settings.ts";
+import type { ModelChoice, Settings } from "../settings.ts";
 import { findSkill, listSkills } from "../skills.ts";
 import { deleteSnapshots, nameFiles } from "../snapshots.ts";
 import { Aside } from "./aside.tsx";
-import { onClick } from "./click.ts";
+import { Button } from "./components/button.tsx";
+import { Footer, type PendingKey } from "./components/footer.tsx";
+import { FullscreenImage } from "./components/image-preview.tsx";
+import { Picker, type PickerItem } from "./components/picker.tsx";
+import { Status } from "./components/status.tsx";
 import { Header } from "./header.tsx";
 import { Home, timeAgo } from "./home.tsx";
-import { describeLimits, shownWindows } from "./limits.ts";
-import { List } from "./list.tsx";
-import type { ListItem } from "./list.tsx";
+import { describeLimits } from "./limits.ts";
 import { Login } from "./login.tsx";
 import { Prompt } from "./prompt.tsx";
 import { LimitReached, Permission, Question } from "./requests.tsx";
@@ -31,13 +33,12 @@ import { Rewind } from "./rewind.tsx";
 import { Setup } from "./setup.tsx";
 import { choicesOf, modelSettings, settingName, settingOf, TaskDetails, TaskHeader, TaskList } from "./task.tsx";
 import { useTheme } from "./theme.tsx";
-import { durationSince, foldedLine, shorten, TranscriptPart } from "./transcript.tsx";
+import { durationSince, foldedLine, TranscriptPart } from "./transcript.tsx";
 
 // Fes commands that open a setting of the agent, by the category ACP gives it.
 const SETTING_COMMANDS = { model: "model", effort: "thought_level", permissions: "mode" };
 
 type PickerKind = "use" | "account" | "logout" | "resume" | "path" | "rewind" | "config" | "ask" | "delegate" | "skill" | "tasks" | "folder" | "copy" | "history" | keyof typeof SETTING_COMMANDS;
-type PickerItem = ListItem & { pick: () => void };
 
 const lastReply = (parts: Part[]) => parts.findLast(({ author, kind }) => kind === "text" && author !== "user")?.text.trim();
 // In a list the code is indented, which is not part of it.
@@ -53,7 +54,7 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
   const { height, width } = useTerminalDimensions();
   const [chat, setChat] = useState(initial);
   const state = useSyncExternalStore(chat.subscribe, chat.getState);
-  const [picker, setPicker] = useState<{ kind: PickerKind; filter: string; question?: string; isEverywhere?: boolean; conversation?: Conversation; tasks?: Task[] } | { kind: "models"; profile: Profile; task: string; models?: PickerItem[] } | { kind: "setup"; agent: Profile["agent"] } | { kind: "name"; profile: Profile } | { kind: "message"; message: Part } | { kind: "task-list"; selected: string } | { kind: "task"; task: Task; tasks?: Task[]; selected?: string }>();
+  const [picker, setPicker] = useState<{ kind: PickerKind; filter: string; question?: string; isEverywhere?: boolean; conversation?: Conversation; tasks?: Task[] } | { kind: "models"; title: string; models: PickerItem[] } | { kind: "setup"; agent: Profile["agent"] } | { kind: "name"; profile: Profile } | { kind: "message"; message: Part } | { kind: "task-list"; selected: string } | { kind: "task"; task: Task; tasks?: Task[]; selected?: string }>();
   const [isReviewing, setIsReviewing] = useState(false);
   const [expanded, setExpanded] = useState<string | Uint8Array>();
   const inChat = !isReviewing && !expanded;
@@ -64,7 +65,7 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
   const [showTodos, setShowTodos] = useState(true);
   const [login, setLogin] = useState<Account>();
   // The key that does something when it is pressed again.
-  const [pressed, setPressed] = useState<"ctrl+c" | "ctrl+d" | "tab" | "esc" | "esc to clear">();
+  const [pressed, setPressed] = useState<PendingKey>();
   const input = useRef<TextareaRenderable>(null);
   const transcript = useRef<ScrollBoxRenderable>(null);
 
@@ -78,7 +79,13 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
   const request = state.requests[0];
   const watching = picker?.kind === "task" && picker.task.live ? state.tasks.find(({ id }) => id === picker.task.id) ?? picker.task : undefined;
   const commands = state.tasks.filter((task) => !task.isDelegated);
-  const tasks = [...state.delegatedTasks, ...commands];
+  // Only delegated agents have conversations. Commands use the input picker.
+  const tasks = state.delegatedTasks;
+  function openCommands() {
+    if (commands.length && !picker && !request && !login && !state.aside && !expanded && !isReviewing) {
+      setPicker({ kind: "tasks", filter: "", tasks: commands });
+    }
+  }
   const onTaskList = picker?.kind === "task-list" || !!watching;
   // A task that was just opened has no selection yet, and x must not stop another one.
   const selectedId = picker?.kind === "task-list" || picker?.kind === "task" ? picker.selected ?? watching?.id : undefined;
@@ -102,15 +109,7 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
   const isBusy = isWorking || state.queue.length > 0;
   const asker = request && "task" in request && request.task ? request.task.author : state.opened.name;
   const isDelegating = state.tasks.some((task) => task.isDelegated);
-  const mode = settingName(state.options, "mode");
-  const hints = [mode && `${mode} (shift+tab)`, "agents (tab×2)", "help (?)"].filter(Boolean).join(" · ");
-  const taskCount = state.tasks.length > 0 ? `${state.tasks.length} background ${state.tasks.length === 1 ? "task" : "tasks"} (↓)` : "";
-  // In a narrow terminal the running tasks matter more than the hints.
-  const showHints = !taskCount || Bun.stringWidth(hints + taskCount) + 2 <= width - 4;
   const model = modelSettings(state.options);
-  const { usage } = state;
-  const details = [model, usage && usage.size > 0 && `${Math.round((usage.used / usage.size) * 100)}% context`].filter(Boolean).join(" · ");
-  const editedFiles = new Set(state.parts.flatMap((part) => (part.status === "done" ? (part.changes ?? []).map((change) => change.path) : []))).size;
   const session = state.connection === "open" ? model : state.connection === "opening" ? "opening…" : "not connected";
 
   function openConversation(conversation: Conversation) {
@@ -162,23 +161,24 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
       if (!reply) return chat.notice("There is no reply to copy yet.");
       return codeBlocksOf(reply).length > 0 ? setPicker({ kind: "copy", filter: "" }) : copyReply(reply, "the last reply");
     }
-    if (command === "tasks") return tasks.length > 0 ? setPicker({ kind: "tasks", filter: "", tasks }) : chat.notice("Nothing runs in the background.");
+    if (command === "tasks") return tasks.length || commands.length ? setPicker({ kind: "tasks", filter: "", tasks: [...tasks, ...commands] }) : chat.notice("Nothing runs in the background.");
     if (command === "config" || command === "settings") return setPicker({ kind: "config", filter: "" });
     if (/^\/ask(\s|$)/.test(text)) {
       const [, name, question] = text.match(/^\/ask\s*(\S*)\s*([\s\S]*)$/)!;
       const other = profiles.find((profile) => profile.name === profileNamed(name!));
       if (!other) return setPicker({ kind: "ask", filter: "", question: text.slice(4).trim() });
       if (!READ_ONLY_MODES[other.agent]) return chat.notice(`${name} cannot be asked yet, because Fes cannot make sure that it only reads.`);
-      if (question) return chat.send(text);
+      if (question) return chooseModel(other, "ask", question);
       return writeInput(`/ask ${name} `);
     }
     if (command === "delegate") {
-      const [, name, , task] = text.match(DELEGATE) ?? [];
-      if (name && profiles.some((profile) => profile.name === profileNamed(name))) return chat.send(text);
+      const [, name, model, task] = text.match(DELEGATE) ?? [];
+      const target = profiles.find((profile) => name && profile.name === profileNamed(name));
+      if (target && task) return model ? chat.send(text) : chooseModel(target, "delegate", task);
       // Without a task or with an agent that does not exist, the pickers ask for the rest.
       const [, other, rest = ""] = text.match(/^\/delegate\s*(\S*)\s*([\s\S]*)$/)!;
       const profile = profiles.find((profile) => profile.name === profileNamed(other!));
-      if (profile) return void chooseModel(profile, rest);
+      if (profile) return writeInput(`/delegate ${nameOf(profile.name)} ${rest}`);
       return setPicker({ kind: "delegate", filter: "", question: text.slice(9).trim() });
     }
     if (command === "skill") {
@@ -190,7 +190,7 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
       const question = text.slice(4).trim();
       if (!question) return chat.notice("Write the question after the command, like /btw what does this function do?");
       if (!READ_ONLY_MODES[state.profile.agent]) return chat.notice(`${nameOf(state.profile.name)} cannot answer /btw yet, because Fes cannot make sure that it only reads.`);
-      return chat.askAside(question);
+      return chooseModel(state.profile, "btw", question);
     }
     if (command === "rewind" || command === "undo") return openRewind();
     if (command === "use" || command === "account" || command === "resume" || command === "path" || (command && command in SETTING_COMMANDS)) {
@@ -205,24 +205,49 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
     chat.send(text, queueOnly);
   }
 
-  async function chooseModel(profile: Profile, task: string) {
-    const opened = { kind: "models" as const, profile, task };
-    setPicker(opened);
-    const start = (model: string) => {
-      const command = `/delegate ${nameOf(profile.name)} ${model}${task}`;
-      if (task) chat.send(command);
-      else writeInput(command);
+  function chooseModel(profile: Profile, command: "ask" | "btw" | "delegate", text: string) {
+    const name = nameOf(profile.name);
+    const send = (choice: ModelChoice, modelName?: string) => {
+      if (command === "btw") return chat.askAside(text, choice);
+      const label = command === "delegate" && modelName ? `(${modelName.replace(/[()]/g, "")}) ` : "";
+      chat.send(`/${command} ${name} ${label}${text}`, false, false, choice);
     };
-    const models = await chat.modelsOf(profile).catch((error: Error) => {
-      chat.notice(`${nameOf(profile.name)} did not open: ${error.message}`);
-      return [];
-    });
-    const items = [
-      { name: "Its own choice", description: `the model ${nameOf(profile.name)} starts with`, pick: () => start("") },
-      ...models.map(({ name, description }) => ({ name, description: description ?? undefined, pick: () => start(`(${name.replace(/[()]/g, "")}) `) })),
-    ];
-    // The user can have closed it while the agent opened, or opened it for another task.
-    setPicker((picker) => (picker === opened ? { ...picker, models: items } : picker));
+    const saved = readSettings().questionDefaults?.[profile.name];
+    if (command !== "delegate" && saved) return send(saved);
+
+    async function show(remember: boolean, model?: { name: string; value: string }) {
+      const title = `${remember ? "default " : ""}${model ? "effort" : "model"} of ${name}`;
+      const finish = (choice: ModelChoice) => {
+        if (remember) {
+          const settings = readSettings();
+          saveSettings({ ...settings, questionDefaults: { ...settings.questionDefaults, [profile.name]: choice } });
+        }
+        send(choice, model?.name);
+      };
+      const items: PickerItem[] = [];
+      if (!model) {
+        items.push({ name: "Use defaults", description: "Agent's default model and effort", pick: () => finish({}) });
+        if (command !== "delegate" && !remember) items.push({ name: "Set as default", description: "Remember for /ask and /btw", pick: () => void show(true) });
+      }
+      const opened = { kind: "models" as const, title, models: items };
+      setPicker(opened);
+      try {
+        const options = await chat.optionsOf(profile, model?.value);
+        const choices = choicesOf(settingOf(options, model ? "thought_level" : "model"));
+        const rows = model ? [
+          { name: "Default effort", description: settingName(options, "thought_level") ?? undefined, pick: () => finish({ model: model.value }) },
+          ...choices.filter((item) => item.value !== "default").map(({ name, description, value }) => ({
+            name, description: description ?? undefined, pick: () => finish({ model: model.value, effort: value }),
+          })),
+        ] : choices.map((item) => ({ name: item.name, description: item.description ?? undefined, pick: () => void show(remember, item) }));
+        // A late response must not reopen a picker the user dismissed.
+        setPicker((current) => current === opened ? { ...opened, models: [...items, ...rows] } : current);
+      } catch (error) {
+        setPicker((current) => current === opened ? undefined : current);
+        chat.notice(`Could not load ${title}: ${error instanceof Error ? error.message : error}`);
+      }
+    }
+    void show(false);
   }
 
   function openRewind() {
@@ -370,6 +395,9 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
       // Without a command it moves the cursor, like in a shell.
       key.preventDefault();
       chat.moveToBackground();
+    } else if (canOpen && key.ctrl && key.name === "g" && commands.length) {
+      key.preventDefault();
+      openCommands();
     } else if (canOpen && key.ctrl && key.name === "x") {
       key.preventDefault();
       setIsReviewing(true);
@@ -411,14 +439,7 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
   return (
     <box flexDirection="column" width="100%" height="100%" paddingX={2} paddingTop={1}>
       {isReviewing && <Review cwd={cwd} parts={state.parts} waiting={request && asker} onClose={() => setIsReviewing(false)} />}
-      {expanded && (
-        <box flexGrow={1} flexDirection="column" {...onClick(() => setExpanded(undefined))}>
-          <image source={expanded} fit="fit" width="100%" height={Math.max(1, height - 3)} />
-          <text fg={color.muted} wrapMode="none" truncate>
-            <span fg={color.accent}>esc or click to close</span> · {typeof expanded === "string" ? basename(expanded) : "Image"}
-          </text>
-        </box>
-      )}
+      {expanded && <FullscreenImage source={expanded} onClose={() => setExpanded(undefined)} />}
       {inChat && watching && <TaskHeader task={watching} />}
       <scrollbox key={watching?.id ?? "main"} ref={transcript} visible={inChat} flexGrow={1} stickyScroll stickyStart="bottom" scrollbarOptions={{ visible: false }} contentOptions={{ flexDirection: "column" }}>
         {!watching && <Header profile={state.profile} session={session} cwd={cwd} />}
@@ -432,6 +453,7 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
               key={index}
               part={part}
               author={nameOf(part.author)}
+              questionModel={modelSettings(parts[index - 1]?.questionOptions)}
               previous={parts[index - 1]}
               cwd={cwd}
               showDetails={showDetails || isOpen}
@@ -447,8 +469,8 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
 
       {inChat && watching && !request && (
         <box flexDirection="row" height={1} columnGap={2}>
-          <text fg={color.muted} {...onClick(() => openTask())}>esc back</text>
-          {selectedTask && !selectedTask.live?.endedAt && <text fg={color.muted} selectable={false} {...onClick(() => chat.stopTask(selectedTask.id))}>x stop{selectedTask.id !== watching.id && ` ${selectedTask.isDelegated ? nameOf(selectedTask.author) : "command"}`}</text>}
+          <Button fg={color.muted} onPress={() => openTask()}>esc back</Button>
+          {selectedTask && !selectedTask.live?.endedAt && <Button fg={color.muted} onPress={() => chat.stopTask(selectedTask.id)}>x stop{selectedTask.id !== watching.id && ` ${nameOf(selectedTask.author)}`}</Button>}
           <text fg={color.faint} wrapMode="none" truncate>ctrl+o details</text>
         </box>
       )}
@@ -483,9 +505,10 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
       )}
       {!request && !login && picker?.kind === "models" && (
         <Picker
-          title={`model of ${nameOf(picker.profile.name)}`}
+          key={picker.title}
+          title={picker.title}
           initialFilter=""
-          items={picker.models ?? []}
+          items={picker.models}
           isOpening
           onClose={() => setPicker(undefined)}
         />
@@ -504,7 +527,7 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
           onEverywhere={picker.kind === "resume" ? () => setPicker({ ...picker, isEverywhere: !picker.isEverywhere }) : undefined}
         />
       )}
-      {inChat && !request && !login && !picker && state.aside && <Aside {...state.aside} onClose={() => chat.closeAside()} />}
+      {inChat && !request && !login && !picker && state.aside && <Aside {...state.aside} model={modelSettings(state.aside.questionOptions)} onMove={() => chat.moveAsideToChat()} onClose={() => chat.closeAside()} />}
       <Prompt
         chat={chat}
         state={state}
@@ -528,52 +551,7 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
           flushSync(() => setPressed(pressed === "tab" ? undefined : "tab"));
         }}
       >
-        <box visible={inChat && !watching} flexDirection="column" flexShrink={0}>
-          <box flexDirection="row" height={1} justifyContent="space-between" columnGap={1}>
-            <text fg={color.agent(state.profile.name)} flexShrink={0}>
-              ⬢
-            </text>
-            <text fg={color.muted} flexGrow={1} flexShrink={1} wrapMode="none" truncate>
-              {details}
-              {shownWindows(state.limits[state.profile.name]).map(({ name, usedPercent }, index) => (
-                <span key={name} fg={color.faint}>
-                  {(details || index > 0) && " · "}
-                  <span fg={usedPercent >= 90 ? color.accent : color.faint}>
-                    {name} {Math.round(usedPercent)}%
-                  </span>
-                </span>
-              ))}
-            </text>
-            {editedFiles > 0 && (
-              <text fg={color.muted} flexShrink={0}>
-                {editedFiles} {editedFiles === 1 ? "file" : "files"} edited (ctrl+x)
-              </text>
-            )}
-          </box>
-          <box flexDirection="row" height={1} justifyContent="space-between" columnGap={2}>
-            <text fg={color.faint} flexShrink={0}>
-              {pressed === "ctrl+c"
-                ? "Press ctrl+c again to leave"
-                : pressed === "ctrl+d"
-                ? "Press ctrl+d again to leave"
-                : pressed === "esc to clear"
-                ? "Press esc again to clear the input"
-                : pressed === "tab"
-                  ? "Press tab again to choose the agent"
-                  : pressed === "esc"
-                    ? "Press esc again to go back to an earlier message"
-                    : showHints ? hints : ""}
-            </text>
-            {taskCount && (showHints || !pressed) && (
-              <text fg={color.muted} flexGrow={1} flexShrink={0}>
-                {taskCount}
-              </text>
-            )}
-            <text fg={color.faint} flexShrink={1} wrapMode="none" truncate>
-              {basename(cwd) || cwd}{branch && ` · ${branch}`}
-            </text>
-          </box>
-        </box>
+        <Footer commandCount={commands.length} onCommands={openCommands} visible={inChat && !watching} state={state} cwd={cwd} branch={branch} model={model} pressed={pressed} />
       </Prompt>
       {inChat && tasks.length > 0 && (
         <TaskList author={state.profile.name} tasks={tasks} selected={onTaskList ? selectedIndex : undefined} watching={watching} requests={state.requests} width={width - 4}
@@ -625,11 +603,11 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
       const question = picker && "question" in picker ? picker.question : "";
       return profiles
         .filter(({ agent }) => READ_ONLY_MODES[agent])
-        .map(({ name }) => ({
-          name: nameOf(name),
-          description: describeProfile(name),
-          markColor: color.agent(name),
-          pick: () => (question ? chat.send(`/ask ${nameOf(name)} ${question}`) : writeInput(`/ask ${nameOf(name)} `)),
+        .map((profile) => ({
+          name: nameOf(profile.name),
+          description: describeProfile(profile.name),
+          markColor: color.agent(profile.name),
+          pick: () => (question ? chooseModel(profile, "ask", question) : writeInput(`/ask ${nameOf(profile.name)} `)),
         }));
     }
     if (kind === "delegate") {
@@ -638,7 +616,7 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
         name: nameOf(profile.name),
         description: describeProfile(profile.name),
         markColor: color.agent(profile.name),
-        pick: () => void chooseModel(profile, task),
+        pick: () => task ? chooseModel(profile, "delegate", task) : writeInput(`/delegate ${nameOf(profile.name)} `),
       }));
     }
     if (kind === "skill") {
@@ -656,7 +634,7 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
         const { id, author, name } = listed;
         const task = state.tasks.find((other) => other.id === id);
         return {
-          name: `${nameOf(author)} · ${name}`,
+          name: listed.isDelegated ? `${nameOf(author)} · ${name}` : `$ ${(listed.command ?? name).split("\n")[0]!.replace(/^\$ /, "")}`,
           description: task ? [modelSettings(task.live?.options), durationSince(task.startedAt), task.activity].filter(Boolean).join(" · ") : "done",
           pick: () => setPicker({ kind: "task", task: task ?? listed, tasks }),
         };
@@ -719,6 +697,15 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
           // Goes through the agents and then back to the last used.
           pick: () => change({ startWith: profiles[profiles.findIndex(({ name }) => name === settings.startWith) + 1]?.name }),
         },
+        ...Object.entries(settings.questionDefaults ?? {}).map(([profile, choice]) => ({
+          name: `/ask and /btw · ${nameOf(profile)}`,
+          description: `${choice.model ?? "Default"} · ${choice.effort ?? "Default effort"} · enter to reset`,
+          pick: () => {
+            const defaults = { ...settings.questionDefaults };
+            delete defaults[profile];
+            change({ questionDefaults: defaults });
+          },
+        })),
       ];
     }
     if (kind === "rewind") {
@@ -760,218 +747,4 @@ export function App({ initial, onExit }: { initial: Chat; onExit: (chat: Chat) =
       pick: () => void chat.setOption(option!.id, choice.value),
     }));
   }
-}
-
-function EffortSlider({ items, onClose }: { items: PickerItem[]; onClose: () => void }) {
-  const { color } = useTheme();
-  const { width } = useTerminalDimensions();
-  const [selected, setSelected] = useState(() => Math.max(0, items.findIndex((item) => item.isCurrent)));
-  const index = Math.min(selected, items.length - 1);
-  const gap = Math.max(0, Math.min(6, Math.floor((width - 10 - items.length) / Math.max(1, items.length - 1))));
-  const item = items[index]!;
-
-  useKeyboard((key) => {
-    // Flush before a fast Enter so it confirms the new level.
-    if (key.name === "left") flushSync(() => setSelected(Math.max(0, index - 1)));
-    else if (key.name === "right") flushSync(() => setSelected(Math.min(items.length - 1, index + 1)));
-    else if (key.name === "return" && !key.shift && !key.meta) {
-      onClose();
-      if (!item.isCurrent) item.pick();
-    } else return;
-    key.preventDefault();
-  });
-
-  return (
-    <box flexDirection="column" border borderColor={color.muted} paddingX={1} flexShrink={0}>
-      <text fg={color.text}>
-        <strong>effort · {item.name}</strong>
-        <span fg={color.faint}>  ← → · enter · esc</span>
-      </text>
-      <box flexDirection="row">
-        {items.map((level, i) => (
-          <text key={level.name} fg={i <= index ? color.accent : color.faint} {...onClick(() => setSelected(i))}>
-            {i > 0 ? "─".repeat(gap) : ""}{i === index ? "●" : "○"}
-          </text>
-        ))}
-      </box>
-      {item.description && <text fg={color.muted}>{item.description}</text>}
-    </box>
-  );
-}
-
-function Picker({
-  title,
-  initialFilter,
-  items,
-  isOpening,
-  onClose,
-  isEverywhere,
-  onEverywhere,
-  startAtEnd,
-}: {
-  title: string;
-  initialFilter: string;
-  items: PickerItem[];
-  isOpening: boolean;
-  onClose: () => void;
-  isEverywhere?: boolean;
-  onEverywhere?: () => void;
-  startAtEnd?: boolean;
-}) {
-  const { color } = useTheme();
-  const [filter, setFilter] = useState(initialFilter);
-  // Among all projects the name of the folder finds a conversation too.
-  const visible = items.filter(({ name, description }) => (isEverywhere ? `${name} ${description}` : name).toLowerCase().includes(filter.toLowerCase()));
-  useKeyboard((key) => {
-    if (key.name === "escape") onClose();
-    if (key.ctrl && key.name === "a" && onEverywhere) {
-      key.preventDefault();
-      onEverywhere();
-    }
-  });
-
-  if (title === "effort" && items.length > 0 && !initialFilter) return <EffortSlider items={items} onClose={onClose} />;
-
-  return (
-    <box flexDirection="column" border borderColor={color.muted} paddingX={1} flexShrink={0}>
-      <box flexDirection="row" height={1} marginBottom={1}>
-        <text flexShrink={0} fg={color.text}>
-          <strong>{title} </strong>
-        </text>
-        <input focused flexGrow={1} textColor={color.text} cursorColor={color.text} value={initialFilter} placeholder="type to filter" placeholderColor={color.faint} onInput={setFilter} />
-        <text flexShrink={0} fg={color.faint}>
-          {[onEverywhere && (isEverywhere ? "ctrl+a this folder" : "ctrl+a all projects"), items[0]?.rename && "ctrl+r to rename", items[0]?.remove && "ctrl+d to delete", title === "config" && "enter to change", title === "tasks" && "enter to see or stop", "esc"].filter(Boolean).join(" · ")}
-        </text>
-      </box>
-      {items.length === 0 ? (
-        <text fg={color.faint}>{isOpening ? "Waiting for the agent to open…" : "Nothing to choose here."}</text>
-      ) : (
-        <List
-          key={`${title} ${filter}`}
-          items={visible}
-          startAtEnd={startAtEnd}
-          onPick={(index) => {
-            onClose();
-            // Reopening what is already open would run two agents on the same session.
-            if (!visible[index]!.isCurrent) visible[index]!.pick();
-          }}
-        />
-      )}
-    </box>
-  );
-}
-
-// The agents report their tokens in steps, such as 50 at a time, so the number runs up to the last one.
-function Tokens({ total }: { total: number }) {
-  const [shown, setShown] = useState(0);
-  const isBehind = shown < total;
-  useEffect(() => {
-    if (!isBehind) return;
-    // A part of what is left, so that a large step does not take longer than a small one.
-    const timer = setInterval(() => setShown((value) => Math.min(total, value + Math.max(3, Math.ceil((total - value) * 0.15)))), 50);
-    return () => clearInterval(timer);
-  }, [isBehind, total]);
-  // The real count can be lower than the estimate before it.
-  return <span>{` · ↓ ${Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 }).format(Math.min(shown, total)).toLowerCase()} tokens`}</span>;
-}
-
-// A light that moves over the text while the agent works.
-function Shimmer({ text }: { text: string }) {
-  const { color } = useTheme();
-  const [step, setStep] = useState(0);
-  useEffect(() => {
-    const timer = setInterval(() => setStep((value) => value + 1), 80);
-    return () => clearInterval(timer);
-  }, []);
-  // It starts before the text and rests a moment after it.
-  const start = (step % (text.length + 12)) - 3;
-  const [from, to] = [Math.max(0, start), Math.max(0, start + 3)];
-  return (
-    <>
-      <span fg={color.muted}>{text.slice(0, from)}</span>
-      <span fg={color.text}>{text.slice(from, to)}</span>
-      <span fg={color.muted}>{text.slice(to)}</span>
-    </>
-  );
-}
-
-function Status({ state, chat, cwd, showTodos }: { state: ChatState; chat: Chat; cwd: string; showTodos: boolean }) {
-  const { color } = useTheme();
-  const { plan, turnStartedAt, connection, opened, profile, requests, queue, canSteer, asked, aside, parts, isPrompting, isThinking, thought, outputTokens } = state;
-  const isBusy = turnStartedAt !== undefined || (connection === "opening" && opened.name === profile.name);
-  const [tick, setTick] = useState(0);
-  useEffect(() => {
-    if (!isBusy) return;
-    const timer = setInterval(() => setTick((value) => value + 1), 500);
-    return () => clearInterval(timer);
-  }, [isBusy]);
-  if (!isBusy) return <box height={1} flexShrink={0} />;
-
-  const running = parts.findLast(({ status }) => status === "running");
-  const last = parts.findLast(({ kind }) => kind !== "notice");
-  const activity = running
-    ? (running.isCommand && running.description) || `${running.changes ? "Editing " : running.isCommand ? "Running " : ""}${shorten(running.changes?.[0]?.path ?? running.text, cwd).replaceAll("\n", " ")}`
-    : !isPrompting && !asked
-      ? "Working" // Fes itself is busy, such as with a snapshot or a "!" command.
-      : last?.kind === "text" && last.author !== "user" && !isThinking
-        ? "Writing"
-        : (isThinking && thought) || "Thinking";
-  const open = plan.filter((entry) => entry.status !== "completed").length;
-
-  return (
-    <box flexDirection="column" flexShrink={0} marginY={1}>
-      {turnStartedAt && plan.length > 0 && (
-        <box flexDirection="column" marginBottom={1}>
-          <text fg={color.text}>
-            <span fg={color.muted}>⬢ </span>
-            <strong>To-dos</strong> {open === 0 ? "all done" : `${open} left`}
-            <span fg={color.faint}> · ctrl+t to {showTodos ? "hide" : "show"}</span>
-          </text>
-          {showTodos && plan.map((entry, index) => (
-            <text key={index} paddingLeft={2} wrapMode="none" truncate fg={entry.status === "in_progress" ? color.text : color.faint}>
-              {entry.status === "completed" ? "☒" : entry.status === "in_progress" ? "▣" : "☐"} {entry.content}
-            </text>
-          ))}
-        </box>
-      )}
-      {turnStartedAt && !asked && !canSteer && queue.some(({ text }) => !/^[!/]/.test(text)) && readSettings().followUp === "steer" && (
-        <text fg={color.accent}>{nameOf(opened.name)} cannot be steered, so this waits until the reply is done.</text>
-      )}
-      {isBusy && (
-        <box flexDirection="row" height={1}>
-          <text fg={color.text} wrapMode="none" truncate flexShrink={1}>
-            <span fg={color.agent((turnStartedAt && asked) || profile.name, tick % 2 === 0)}>⬢ </span>
-            <strong>
-              {requests.length > 0 ? "Waiting for you" : <Shimmer text={turnStartedAt ? (asked ? `${nameOf(asked)} is answering · ${activity}` : activity) : `Opening ${nameOf(profile.name)}`} />}
-            </strong>
-          </text>
-          {turnStartedAt && (
-            <text fg={color.faint} flexShrink={0}>
-              {" "}
-              {durationSince(turnStartedAt)}
-              {outputTokens > 0 && <Tokens total={outputTokens} />}
-              {requests.length === 0 && !aside && (queue.length ? " · esc to stop and send · ↑ to edit" : " · esc to stop")}
-            </text>
-          )}
-        </box>
-      )}
-      {queue.map(({ text, delivery }, index) => (
-        <box key={index} flexDirection="column" flexShrink={0}>
-          <box flexDirection="row" height={1} columnGap={1}>
-            <text fg={color.muted} wrapMode="none" truncate flexShrink={1} flexGrow={1}>
-              → {text.replaceAll("\n", " ")} ({delivery})
-            </text>
-            <text fg={color.muted} flexShrink={0} {...onClick(() => chat.removeQueued(index))}>
-              [×]
-            </text>
-          </box>
-          {chat.canSendNow(text) && (
-            <text fg={color.muted} marginLeft={2} alignSelf="flex-start" {...onClick(() => chat.sendNow(index))}>
-              [Send now]
-            </text>
-          )}
-        </box>
-      ))}
-    </box>
-  );
 }

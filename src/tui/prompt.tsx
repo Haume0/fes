@@ -8,14 +8,14 @@ import { listPrompts } from "../db.ts";
 import { listFiles } from "../files.ts";
 import { clipboardImage, imagePaths, saveImage } from "../images.ts";
 import { listSkills, MENTION } from "../skills.ts";
-import { List } from "./list.tsx";
-import type { ListItem } from "./list.tsx";
+import { List } from "./components/list.tsx";
+import type { ListItem } from "./components/list.tsx";
 import { useTheme } from "./theme.tsx";
 
 const FES_COMMANDS = [
   { name: "use", description: "Continue with another agent or account" },
   { name: "ask", description: "Ask another agent a question; it reads the project but changes nothing" },
-  { name: "btw", description: "Ask a quick question that stays out of the conversation, also while the agent works" },
+  { name: "btw", description: "Ask a quick question, then close it or move it to chat" },
   { name: "account", description: "Add another Claude Code or Codex account" },
   { name: "path", description: "Set where an agent is installed" },
   { name: "login", description: "Log in to this agent again" },
@@ -44,8 +44,9 @@ const SHORTCUTS = [
   ["!", "run a shell command"],
   ["ctrl+v", "paste an image"],
   ["↑", "take back queued messages or recall history"],
-  ["↓", "focus background tasks from an empty input"],
-  ["↑/↓, enter, x", "select, open or stop a background task"],
+  ["↓", "focus delegated agents from an empty input"],
+  ["ctrl+g", "list background commands"],
+  ["↑/↓, enter, x", "select, open or stop a delegated agent"],
   ["ctrl+r", "search earlier messages"],
   ["ctrl+x", "review the changes"],
   ["tab twice", "choose, add, rename or delete an agent or account"],

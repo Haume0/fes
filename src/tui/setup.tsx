@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { useState } from "react";
 import { AGENTS, findProgram, installCommand, loginCommand, setPath } from "../agents.ts";
 import type { Profile } from "../db.ts";
+import { Panel } from "./components/panel.tsx";
 import { useTheme } from "./theme.tsx";
 
 // How to install an agent, or where it already is.
@@ -49,7 +50,7 @@ export function Setup({
   });
 
   return (
-    <box flexDirection="column" border borderColor={color.muted} paddingX={1} gap={1} flexShrink={0}>
+    <Panel>
       <box flexDirection="row" height={1} justifyContent="space-between">
         <text fg={color.text}>
           <strong>{program ? `Where ${title} is` : `Install ${title}`}</strong>
@@ -88,6 +89,6 @@ export function Setup({
         />
       </box>
       <text fg={color.faint}>{[message, path.trim() ? "enter to use this path" : !program && "enter to copy the install command", "esc to close"].filter(Boolean).join(" · ")}</text>
-    </box>
+    </Panel>
   );
 }

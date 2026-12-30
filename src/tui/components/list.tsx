@@ -1,7 +1,7 @@
 import { flushSync, useKeyboard } from "@opentui/react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { onClick } from "./click.ts";
-import { useTheme } from "./theme.tsx";
+import { onClick } from "../click.ts";
+import { useTheme } from "../theme.tsx";
 
 export type ListItem = { name: string; description?: string; input?: ReactNode; isCurrent?: boolean; isChecked?: boolean; markColor?: string; rename?: () => void; remove?: () => void };
 

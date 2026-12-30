@@ -3,7 +3,8 @@ import { useEffect, useState } from "react";
 import type { Chat, Part } from "../chat.ts";
 import { nameFiles } from "../snapshots.ts";
 import type { Undo } from "../snapshots.ts";
-import { List } from "./list.tsx";
+import { List } from "./components/list.tsx";
+import { Panel } from "./components/panel.tsx";
 import { useTheme } from "./theme.tsx";
 
 // What to take back, after the user chose a message to go back to.
@@ -25,7 +26,7 @@ export function Rewind({ chat, message, onPick, onClose }: { chat: Chat; message
   ];
 
   return (
-    <box flexDirection="column" border borderColor={color.muted} paddingX={1} gap={1} flexShrink={0}>
+    <Panel>
       <box flexDirection="row" height={1} justifyContent="space-between" columnGap={2}>
         <text fg={color.text} wrapMode="none" truncate>
           <strong>Go back to before</strong> {message.text.replaceAll("\n", " ")}
@@ -54,6 +55,6 @@ export function Rewind({ chat, message, onPick, onClose }: { chat: Chat; message
           <List items={choices} onPick={(index) => onPick(choices[index]!.what)} />
         </>
       )}
-    </box>
+    </Panel>
   );
 }

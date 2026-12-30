@@ -2,6 +2,7 @@ import { useKeyboard } from "@opentui/react";
 import { useState } from "react";
 import type { Profile } from "../db.ts";
 import { nameOf, profileNamed, setNick } from "../settings.ts";
+import { Panel } from "./components/panel.tsx";
 import { useTheme } from "./theme.tsx";
 
 // Gives an agent or account the name that the user wants to see.
@@ -27,7 +28,7 @@ export function Rename({ profile, profiles, onClose }: { profile: Profile; profi
   });
 
   return (
-    <box flexDirection="column" border borderColor={color.muted} paddingX={1} gap={1} flexShrink={0}>
+    <Panel>
       <text fg={color.text}>
         <strong>New name for {nameOf(profile.name)}</strong>
       </text>
@@ -38,6 +39,6 @@ export function Rename({ profile, profiles, onClose }: { profile: Profile; profi
         <input focused flexGrow={1} textColor={color.text} cursorColor={color.text} value={nameOf(profile.name)} placeholder={profile.name} placeholderColor={color.faint} onInput={(text) => { setInput(text); setMessage(""); }} />
       </box>
       <text fg={color.faint}>{message || `enter to save · empty for ${profile.name} · esc to go back`}</text>
-    </box>
+    </Panel>
   );
 }

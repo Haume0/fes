@@ -97,9 +97,11 @@ A different agent gets the original messages, not a summary. It sees which tools
 - Every question starts a new session with the whole conversation and counts towards the limit of that account.
 - `/ask` alone shows the list. Antigravity is not in it yet.
 
+For `/ask` and `/btw`, choose **Use defaults** or pick a model and its effort level. **Set as default** remembers the selection for both commands on that account. Reset it under `/config` to choose again. These choices leave the main session unchanged.
+
 ## A quick question
 
-`/btw what does this function do?` asks the agent you are working with, also while it works. The answer shows up above the input and is gone when you close it: the work goes on, and nothing of it goes into the conversation.
+`/btw what does this function do?` asks the agent you are working with, also while it works. Close the answer to discard it, or press `m` or click `[Move to chat]` to keep the question and answer. Fes adds them after any active reply and includes them with your next message without starting a new turn.
 
 It answers in a second session that gets the messages of the conversation. It can read a file but not change one, and counts towards the same limit. Antigravity cannot do this yet.
 
@@ -107,13 +109,15 @@ It answers in a second session that gets the messages of the conversation. It ca
 
 `/delegate antigravity write the tests for the cart` lets your agent hand a task to another one, like a subagent from another company. Your agent writes down what the other one has to know, and you go on talking while it works in the background. When it is done, its work and its report appear in the conversation, and your agent checks them.
 
-- `/delegate antigravity` alone also asks for the model. You can name one yourself: `/delegate codex (GPT-5.5) write the tests`.
+- Choose a model and effort after entering the task, or use the agent’s defaults. An explicit model such as `/delegate codex (GPT-5.5) write the tests` skips the picker and uses that model’s default effort.
 - Plain words work too, such as "let codex do this". Your agent only does it when you ask, because it uses the limits of the other account.
 - The other agent has the permissions of its own settings. What it wants to ask shows up in Fes with its name.
-- With an empty input, `↓` selects the first background task. Use `↑`/`↓` to move, `enter` or a click to open, and `x` to stop the selected task. `↑` above the first task returns to the input.
+- With an empty input, `↓` selects the first delegated agent. Use `↑`/`↓` to move, `enter` or a click to open, and `x` to stop the selected task. `↑` above the first task returns to the input.
 - The list stays visible in a task conversation. Select `main` or press `esc` to return. Use `pageup`/`pagedown` to scroll and `ctrl+o` for transcript details. `!` marks a task waiting for an answer, and completed tasks stay until you open and leave them.
 - `/tasks` opens the task list. Select an agent to watch its conversation or a command to see its output. Leaving Fes stops everything.
 - Going back also takes back what the other agent changed since that message.
+
+Press `ctrl+g` or click the background task count to list commands in the input area. Press `enter` to see output, `x` to stop the command, and `esc` to go back to the list or your draft.
 
 A command that Claude Code leaves running in the background, such as a server, appears in the task list. Claude Code goes on by itself when the command ends, including when it is working on a delegated task.
 
@@ -196,7 +200,8 @@ To call Fes from another agent, give it a shell command such as `fes run codex "
 | `shift+tab` | change the mode, without the ones that never ask |
 | `ctrl+x` | review the changes |
 | `ctrl+r` | search the earlier messages in this folder |
-| `↓` | focus background tasks from an empty input |
+| `↓` | focus delegated agents from an empty input |
+| `ctrl+g` | list background commands in the input area |
 | `esc` | stop the reply |
 | `esc` `esc` | clear the input, or go back to an earlier message, with or without the code |
 | `?` | show the shortcuts |
@@ -217,7 +222,7 @@ To call Fes from another agent, give it a shell command such as `fes run codex "
 | `shift+enter`, `alt+enter`, `ctrl+j` or `\` and `enter` | new line |
 | `ctrl+c` | stop or clear the input; twice to leave, like `ctrl+d` |
 | `/ask codex is this right?` | ask another agent without switching to it |
-| `/btw what does this do?` | ask a quick question that stays out of the conversation |
+| `/btw what does this do?` | ask a quick question and optionally move it to chat |
 | `/use codex` | go straight to an agent or account |
 | `/resume`, `/clear` | open an earlier conversation or start a new one. The newest conversation is at the bottom. Press `↑` for older ones, `ctrl+a` for all projects or `ctrl+d` twice to delete one |
 | `/delegate codex fix the build` | hand a task to another agent, which works in the background |

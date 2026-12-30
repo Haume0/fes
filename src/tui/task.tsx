@@ -3,7 +3,9 @@ import { useKeyboard, useTerminalDimensions } from "@opentui/react";
 import { useEffect, useState } from "react";
 import type { AgentRequest, Task } from "../chat.ts";
 import { nameOf } from "../settings.ts";
+import { Button } from "./components/button.tsx";
 import { onClick } from "./click.ts";
+import { Panel } from "./components/panel.tsx";
 import { useTheme } from "./theme.tsx";
 import { durationSince } from "./transcript.tsx";
 
@@ -86,7 +88,7 @@ export function TaskDetails({ task, running, received, onStop, onBack }: { task:
 
   const lines = output.split("\n").slice(-Math.max(3, Math.min(12, Math.floor(height / 3))));
   return (
-    <box flexDirection="column" border borderColor={color.muted} paddingX={1} flexShrink={0}>
+    <Panel compact>
       <text fg={color.text} wrapMode="none" truncate>
         <span fg={color.agent(task.author, isRunning)}>⬢</span> <strong>{task.name}</strong>
       </text>
@@ -102,15 +104,15 @@ export function TaskDetails({ task, running, received, onStop, onBack }: { task:
       </box>
       <box flexDirection="row" columnGap={2} height={1}>
         {isRunning && (
-          <text fg={color.muted} {...onClick(onStop)}>
+          <Button fg={color.muted} onPress={onStop}>
             [x to stop]
-          </text>
+          </Button>
         )}
-        <text fg={color.faint} {...onClick(onBack)}>
+        <Button fg={color.faint} onPress={onBack}>
           ← to go back
-        </text>
+        </Button>
       </box>
-    </box>
+    </Panel>
   );
 }
 
@@ -128,26 +130,23 @@ export function TaskList({ author, tasks, selected, watching, requests, width, o
 
   const count = tasks.length > 5 ? 4 : tasks.length;
   const start = Math.max(0, (selected ?? 0) - count + 1);
-  const nameWidth = Math.max(...tasks.map((task) => (task.isDelegated ? nameOf(task.author).length : 0)));
+  const nameWidth = Math.max(...tasks.map((task) => nameOf(task.author).length));
   return (
     <box flexDirection="column" flexShrink={0}>
-      {tasks.some((task) => task.isDelegated) && (
-        <text selectable={false} fg={selected === -1 || !watching ? color.text : color.muted} {...onClick(() => onSelect())}>
-          <span fg={color.accent}>{selected === -1 ? "→ " : "  "}</span><span fg={color.agent(author)}>⬢</span> main
-        </text>
-      )}
+      <text selectable={false} fg={selected === -1 || !watching ? color.text : color.muted} {...onClick(() => onSelect())}>
+        <span fg={color.accent}>{selected === -1 ? "→ " : "  "}</span><span fg={color.agent(author)}>⬢</span> main
+      </text>
       {tasks.slice(start, start + count).map((task, offset) => {
         const { live } = task;
         const focused = start + offset === selected;
         const waiting = requests.some((request) => "task" in request && request.task?.id === task.id);
-        const [mark, markColor] = !task.isDelegated ? ["$", color.faint]
-          : waiting ? ["!", color.accent]
+        const [mark, markColor] = waiting ? ["!", color.accent]
           : live?.outcome === "done" ? ["✓", color.added]
           : live?.outcome === "stopped" ? ["■", color.muted]
           : live?.outcome === "failed" ? ["✗", color.removed]
           : ["⬢", color.agent(task.author)];
-        const name = task.isDelegated ? `${nameOf(task.author).padEnd(nameWidth)}  ` : "";
-        const title = (task.command ?? task.name).split(/\r?\n/, 1)[0]!.replace(/^\$ /, "");
+        const name = `${nameOf(task.author).padEnd(nameWidth)}  `;
+        const title = task.name.split(/\r?\n/, 1)[0]!;
         const model = modelSettings(live?.options);
         const time = durationSince(task.startedAt, live?.endedAt);
         const tokens = live?.used === undefined ? "" : ` · ${Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 }).format(live.used).toLowerCase()} tokens`;

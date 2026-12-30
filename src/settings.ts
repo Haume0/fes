@@ -2,7 +2,11 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { FES_HOME } from "./agents.ts";
 
+export type ModelChoice = { model?: string; effort?: string };
+
 export type Settings = {
+  // /ask and /btw share a preference per account, independent of its main session.
+  questionDefaults?: Record<string, ModelChoice>;
   // Steer sends after running tools finish. Queue waits for the end of the reply.
   followUp: "steer" | "queue";
   notifications: boolean;
