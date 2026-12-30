@@ -270,8 +270,9 @@ test("an authentication error reports exit 3", async () => {
 }, 25_000);
 
 test("timeout stops a live turn and releases the agent log", async () => {
+  const before = seen.length;
   const { code, out } = await run(["claude", "WAIT-FOREVER", "--timeout", "6", "--json"]);
-  expect(seen.some(({ body }) => body.includes("WAIT-FOREVER"))).toBe(true);
+  expect(seen.slice(before).some(({ body }) => body.includes("WAIT-FOREVER"))).toBe(true);
   expect(code).toBe(124);
   expect(JSON.parse(out)).toMatchObject({ status: "error", result: "", error: "The request timed out." });
   expect(waitingClaude.length).toBeGreaterThan(0);
